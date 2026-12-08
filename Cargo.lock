@@ -979,9 +979,9 @@ dependencies = [
 
 [[package]]
 name = "vkrust"
-version = "0.13.6+1.4.365"
+version = "0.13.7+1.4.365"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1270b7f1c067e10c47718ec5d092b5331a4a8921dbc4d79d77b573e9692d1cde"
+checksum = "ceff7618864bbd93337a673d08f01029ab907dc008384eddef00270dbcf87f8c"
 dependencies = [
  "libloading",
 ]
