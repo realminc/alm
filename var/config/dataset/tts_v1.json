@@ -1,0 +1,11 @@
+{
+	"schema": "alm.dataset.v1",
+	"task": "tts",
+	"pack": "tts/v1",
+	"frame": 240000,
+	"snr": {
+		"train_min": -5.0,
+		"train_max": 15.0,
+		"eval": 5.0
+	}
+}

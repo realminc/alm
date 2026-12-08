@@ -1,0 +1,28 @@
+{
+	"schema": "alm.dataset.v1",
+	"task": "denoise",
+	"pack": "denoise/v1",
+	"frame": 122400,
+	"snr": {
+		"train_min": -5.0,
+		"train_max": 20.0,
+		"eval": 5.0
+	},
+	"clean_weights": {
+		"voicebank_demand": 4.0,
+		"vctk": 4.0,
+		"libritts_r": 2.5,
+		"ljspeech": 1.0,
+		"librispeech_train": 1.5,
+		"fleurs": 1.0
+	},
+	"noise_weights": {
+		"demand": 3.5,
+		"fsd50k": 3.5,
+		"musan_noise": 1.5,
+		"pointsource": 1.0,
+		"musan_music": 0.8
+	},
+	"second_noise_probability": 0.3,
+	"reverb_probability": 0.35
+}

@@ -1,0 +1,29 @@
+{
+	"schema": "alm.training.v1",
+	"optimizer": "adamw",
+	"lr": 0.005,
+	"epochs": 6,
+	"clips": 0,
+	"eval_clips": 64,
+	"batch": 1,
+	"checkpoint_every": 1024,
+	"replay_fraction": 0.0,
+	"phases": [
+		{
+			"id": "warmup",
+			"epochs": 1,
+			"lr": 0.001
+		},
+		{
+			"id": "train",
+			"epochs": 4,
+			"lr": 0.005
+		},
+		{
+			"id": "tune",
+			"epochs": 1,
+			"lr": 0.0005
+		}
+	],
+	"steps_per_epoch": 100
+}

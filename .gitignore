@@ -1,0 +1,9 @@
+*.partial
+extracted/
+__pycache__/
+.DS_Store
+target/
+var/*
+!var/config/
+bin/
+node_modules/

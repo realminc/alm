@@ -1,0 +1,33 @@
+// ~4M shared trunk (8 layers at width 128) used by all task heads — the
+// alm.model.v1 heads map declares every head's output width, and each task
+// instantiates trunk + its own head (the captured optimizer needs a gradient
+// for every registered parameter, so sibling heads stay out of the graph).
+//
+// Denoise defaults to the 48 kHz two-stage ERB + 5-tap Complex Deep Filtering
+// + alpha-gate frontend (`erb_df5_48k`, stem 256 -> 128, head 128 -> 1153).
+// Legacy 16 kHz `crm_16k` `.oam` checkpoints remain readable automatically at
+// inference/eval time via `DenoiseSession` shape fallback.
+// Cross-stage warm-start flows through `load_weights_partial_on`: `stt` and
+// `tts` share the identical 8-layer `trunk_backbone.*` tree.
+// Model configs are named by parameter count rounded to the nearest million
+// (.5 rounds up): alm_4m, ...
+{
+	"schema": "alm.model.v1",
+	"trunk": {
+		"width": 128,
+		"seq": 256,
+		"layers": 8,
+		"attention_every": 3,
+		"moe_experts": 4,
+		"moe_experts_per_token": 2,
+		"seed": "0xAA11"
+	},
+	"denoise": {
+		"frontend": "erb_df5_48k"
+	},
+	"heads": {
+		"denoise": 1153,
+		"stt": 28,
+		"tts": 65
+	}
+}

@@ -1,0 +1,44 @@
+name: Deploy to Cloudflare Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: cloudflare-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'realminc/alm' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
+
+      - name: Install dependencies
+        run: bun ci
+
+      - name: Typecheck
+        run: bun run --bun typecheck
+
+      - name: Build
+        run: bun run --bun build
+
+      - name: Deploy static files
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.REALMINC_PAGES_TOKEN }}
+          accountId: a8748a9c5c13373520c7045f1b538772
+          command: pages deploy bin/release/frontend --project-name=realm-alm --branch=main

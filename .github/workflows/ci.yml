@@ -1,0 +1,327 @@
+# ALM Cross-Platform CI & Release
+#
+# Builds, tests, and packages ALM (`alm` runtime + Studio frontend + verified
+# production denoise weights) across:
+#   - Linux x86_64 (`ubuntu-24.04`)
+#   - Windows x86_64 (`windows-2022`)
+#   - macOS Apple Silicon arm64 (`macos-15`, Vulkan over Metal via KosmicKrisp/MoltenVK)
+#
+# Every job is repository-gated to `realminc/alm` so forks and staging mirrors
+# never consume hosted runner minutes.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.98.1"
+  SLANG_VERSION: "2026.14"
+  SLANG_SHA256_LINUX: "9445cf0b35332bfda055c9424e307f957ff58befb04c5b45b9f9f29894a41cf8"
+  SLANG_SHA256_MACOS: "a5c82b66eac051bc78a06d2d8becf0e1003310f9947d9b645d7da0a1e48545c1"
+  SLANG_SHA256_WINDOWS: "36029c50ef0c82f2616ffb02e0ed27d642cb44a2a297d531cc2ad333b85b85b6"
+  MODEL_TAG: "weights-alm-4m-ep52"
+  MODEL_STEM: "alm_4m"
+  MODEL_WEIGHTS_SHA256: "66f7f09c29475ad53438e122a41a5f8635a80ccf6a27121a74a4e41475b64e11"
+  MODEL_MANIFEST_SHA256: "e1095dbfa503f1a73f1fc615e6b5caba88b7687c12b7894563f21247b2a33297"
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "2"
+
+jobs:
+  frontend:
+    name: Verify public source & build Studio frontend
+    if: github.repository == 'realminc/alm'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify sanitized public source
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import subprocess
+
+          assert pathlib.Path(".alm-public-snapshot").is_file(), "missing .alm-public-snapshot"
+          private = (
+              ".cursor", ".devin", ".vscode", ".zed", "AGENTS.md",
+              "/".join(("docs", "internal")),
+              "/".join(("tool", "release")),
+          )
+          paths = subprocess.check_output(
+              ["git", "ls-files", "-z"], text=True
+          ).split("\0")
+          leaked = [name for name in paths if any(
+              name == prefix or name.startswith(prefix + "/") for prefix in private
+          )]
+          assert not leaked, f"private files leaked: {leaked}"
+          print("Public source inventory verified clean")
+          PY
+
+      - name: Verify release tag and version sources agree
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CARGO_VERSION="$(python3 -c 'import tomllib; print(tomllib.loads(open("Cargo.toml").read())["package"]["version"])')"
+          PKG_VERSION="$(python3 -c 'import json; print(json.loads(open("package.json").read())["version"])')"
+          test "$CARGO_VERSION" = "$TAG_VERSION" || {
+            echo "::error::Cargo.toml=$CARGO_VERSION does not match tag $TAG_VERSION"
+            exit 1
+          }
+          test "$PKG_VERSION" = "$TAG_VERSION" || {
+            echo "::error::package.json=$PKG_VERSION does not match tag $TAG_VERSION"
+            exit 1
+          }
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "${{ github.sha }}" origin/main; then
+            echo "::error::Tag must be on main branch"
+            exit 1
+          fi
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - name: Build Studio frontend
+        run: |
+          bun ci
+          bun run --bun typecheck
+          bun run --bun build
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: alm-frontend
+          path: bin/release/frontend
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build & Package (${{ matrix.target_os }}-${{ matrix.target_arch }})
+    if: github.repository == 'realminc/alm'
+    needs: [frontend]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target_os: linux
+            target_arch: x86_64
+            bin_name: alm
+            archive_ext: tar.gz
+          - runner: macos-15
+            target_os: macos
+            target_arch: aarch64
+            bin_name: alm
+            archive_ext: tar.gz
+          - runner: windows-2022
+            target_os: windows
+            target_arch: x86_64
+            bin_name: alm.exe
+            archive_ext: zip
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download built Studio frontend
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+        with:
+          name: alm-frontend
+          path: bin/release/frontend
+
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" \
+            --profile minimal --component clippy --component rustfmt
+          rustup override set "$RUSTUP_TOOLCHAIN"
+
+      - name: Install Slang and spirv-val (Linux)
+        if: matrix.target_os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm spirv-tools
+          curl -fsSL -o "$RUNNER_TEMP/slang.tar.gz" \
+            "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-linux-x86_64.tar.gz"
+          printf '%s  %s\n' "$SLANG_SHA256_LINUX" "$RUNNER_TEMP/slang.tar.gz" | sha256sum --check --strict
+          sudo mkdir -p /opt/slang
+          sudo tar -xzf "$RUNNER_TEMP/slang.tar.gz" -C /opt/slang
+          echo "/opt/slang/bin" >> "$GITHUB_PATH"
+
+      - name: Install Slang and spirv-val (macOS arm64)
+        if: matrix.target_os == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install spirv-tools
+          curl -fsSL -o "$RUNNER_TEMP/slang.tar.gz" \
+            "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/slang-${SLANG_VERSION}-macos-aarch64.tar.gz"
+          printf '%s  %s\n' "$SLANG_SHA256_MACOS" "$RUNNER_TEMP/slang.tar.gz" | shasum -a 256 --check --strict
+          mkdir -p "$RUNNER_TEMP/slang"
+          tar -xzf "$RUNNER_TEMP/slang.tar.gz" -C "$RUNNER_TEMP/slang"
+          echo "$RUNNER_TEMP/slang/bin" >> "$GITHUB_PATH"
+
+      - name: Install Slang and spirv-val (Windows x86_64)
+        if: matrix.target_os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-spirv-tools
+          "SPIRV_VAL=C:\msys64\ucrt64\bin\spirv-val.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $slangZip = Join-Path $env:RUNNER_TEMP "slang.zip"
+          $slangUrl = "https://github.com/shader-slang/slang/releases/download/v$($env:SLANG_VERSION)/slang-$($env:SLANG_VERSION)-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $slangUrl -OutFile $slangZip
+          $actual = (Get-FileHash -Path $slangZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $env:SLANG_SHA256_WINDOWS) {
+            throw "Slang SHA256 mismatch: expected $($env:SLANG_SHA256_WINDOWS), got $actual"
+          }
+          $slangDir = Join-Path $env:RUNNER_TEMP "slang"
+          Expand-Archive -Path $slangZip -DestinationPath $slangDir -Force
+          $slangBin = Join-Path $slangDir "bin"
+          $slangBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify shader tools
+        shell: bash
+        run: |
+          slangc -version
+          "${SPIRV_VAL:-spirv-val}" --version
+
+      - name: Format, lint, and host unit tests
+        shell: bash
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          cargo build --release --bin alm --locked
+          mkdir -p bin/release
+          cp "target/release/${{ matrix.bin_name }}" "bin/release/${{ matrix.bin_name }}"
+          "bin/release/${{ matrix.bin_name }}" version
+
+      - name: Download verified denoise model weights
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import urllib.request
+
+          tag = os.environ["MODEL_TAG"]
+          stem = os.environ["MODEL_STEM"]
+          base = f"https://github.com/realminc/alm/releases/download/{tag}"
+          out_dir = pathlib.Path("var/model/prod/alm")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          assets = [
+              (f"{stem}.oam", os.environ["MODEL_WEIGHTS_SHA256"]),
+              ("manifest.json", os.environ["MODEL_MANIFEST_SHA256"]),
+          ]
+          for filename, expected_sha in assets:
+              url = f"{base}/{filename}"
+              dst = out_dir / filename
+              print(f"Downloading {url} -> {dst}")
+              urllib.request.urlretrieve(url, dst)
+              h = hashlib.sha256()
+              with dst.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              actual = h.hexdigest()
+              if actual != expected_sha:
+                  raise SystemExit(
+                      f"SHA-256 mismatch for {filename}: expected {expected_sha}, got {actual}"
+                  )
+              print(f"Verified {filename}: {dst.stat().st_size} bytes, sha256={actual}")
+          PY
+
+      - name: Package offline release bundle
+        shell: bash
+        run: |
+          python tool/package_release.py \
+            --os "${{ matrix.target_os }}" \
+            --arch "${{ matrix.target_arch }}" \
+            --binary "bin/release/${{ matrix.bin_name }}" \
+            --frontend "bin/release/frontend" \
+            --out-dir "dist"
+
+      - name: Smoke-test offline bundle installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(python -c 'import tomllib; print(tomllib.loads(open("Cargo.toml").read())["package"]["version"])')"
+          BUNDLE_DIR="dist/alm-${VERSION}-${{ matrix.target_os }}-${{ matrix.target_arch }}"
+          TMP_HOME="$RUNNER_TEMP/alm-smoke-home"
+          rm -rf "$TMP_HOME"
+          ALM_HOME="$TMP_HOME" "bin/release/${{ matrix.bin_name }}" install --from "$BUNDLE_DIR" --json
+          ALM_HOME="$TMP_HOME" "bin/release/${{ matrix.bin_name }}" models list --json
+          ALM_HOME="$TMP_HOME" "bin/release/${{ matrix.bin_name }}" models info --json
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: alm-bundle-${{ matrix.target_os }}-${{ matrix.target_arch }}
+          path: dist/alm-*.${{ matrix.archive_ext }}
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: github.repository == 'realminc/alm' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download platform bundles
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+        with:
+          pattern: alm-bundle-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum alm-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "ALM ${TAG}" \
+              --generate-notes
+          fi

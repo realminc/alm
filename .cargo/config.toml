@@ -1,0 +1,10 @@
+# Use Clang/LLD for Linux GNU targets while leaving macOS (Apple Clang) and
+# Windows (MSVC) on their native platform toolchains.
+[env]
+CC_x86_64_unknown_linux_gnu = "clang"
+CXX_x86_64_unknown_linux_gnu = "clang++"
+AR_x86_64_unknown_linux_gnu = "llvm-ar"
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

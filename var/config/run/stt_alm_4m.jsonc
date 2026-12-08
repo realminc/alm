@@ -1,0 +1,12 @@
+// STT stage on the ~4M routed trunk — 25 Hz 80-band log-Mel + 2x stride-2
+// Conv1d subsampler (seq=384, single chunk for 15 s) over LibriSpeech
+// train-clean-360 (asr/v1) with SpecAugment, grad clipping, and warmup-cosine LR.
+{
+	"schema": "alm.run.v1",
+	"name": "stt_alm_4m",
+	"task": "stt",
+	"model": "var/config/model/alm_4m.jsonc",
+	"datasets": ["var/config/dataset/stt_v1.json"],
+	"training": "var/config/training/stt_master.json",
+	"metrics": "var/metrics/stt_alm_4m.jsonl"
+}

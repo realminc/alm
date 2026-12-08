@@ -1,0 +1,45 @@
+[package]
+name = "almrust"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.98"
+autotests = false
+description = "Audio model training, serving, and generation on OA"
+homepage = "https://alm.realm.ws/"
+documentation = "https://dev.realm.ws/"
+repository = "https://github.com/realminc/alm"
+license = "Apache-2.0"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "alm"
+path = "src/backend/lib/lib.rs"
+
+[[bin]]
+name = "alm"
+path = "src/backend/app/alm/main.rs"
+
+[[bin]]
+name = "alm-train"
+path = "src/backend/app/alm/train.rs"
+
+[[test]]
+name = "denoise"
+path = "test/rs/test_denoise.rs"
+
+[[test]]
+name = "serve"
+path = "test/rs/test_serve.rs"
+
+[[test]]
+name = "updater"
+path = "test/rs/test_updater.rs"
+
+[dependencies]
+oarust = { version = "0.22.0", default-features = false, features = ["ml", "audio", "image", "crypto"] }
+serde_json = "1"
+
+[profile.dev]
+debug = false
+incremental = false

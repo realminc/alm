@@ -1,0 +1,33 @@
+{
+  "name": "@realminc/alm",
+  "version": "0.9.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.2",
+  "engines": {
+    "bun": "1.4.2"
+  },
+  "dependencies": {
+    "@realminc/ui": "0.12.0",
+    "lucide-react": "0.562.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "autoprefixer": "10.6.1",
+    "postcss": "8.5.29",
+    "tailwindcss": "3.4.19",
+    "typescript": "7.0.2"
+  },
+  "scripts": {
+    "dev": "bun --bun --watch --no-clear-screen tool/frontend/dev_server.mjs",
+    "build": "bun --bun tool/frontend/build.mjs --profile release",
+    "build:debug": "bun --bun tool/frontend/build.mjs --profile debug",
+    "typecheck": "bun --bun tsc --project tsconfig.json",
+    "preview": "bun --bun tool/frontend/preview_server.mjs",
+    "clean:frontend": "bun --bun tool/frontend/build.mjs --clean"
+  }
+}

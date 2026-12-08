@@ -1,0 +1,13 @@
+{
+	"schema": "alm.training.v1",
+	"optimizer": "adamw",
+	"lr": 0.001,
+	"epochs": 20,
+	"clips": 0,
+	"eval_clips": 64,
+	"batch": 8,
+	"checkpoint_every": 500,
+	"replay_fraction": 0.0,
+	"phases": [],
+	"steps_per_epoch": 250
+}

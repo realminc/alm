@@ -1,0 +1,19 @@
+// Default 48 kHz studio Denoise stage (`erb_df5_48k` two-stage ERB + 5-tap
+// Complex Deep Filtering + alpha gate) on the ~4M shared trunk.
+//
+// Stage the pack first:
+//   python3 tool/denoise_stage.py --data-dir ../oa-dev/var/data
+// Launch training (fresh 48 kHz run; append `--resume` to resume):
+//   ALM_DATA_DIR=../oa-dev/var/data cargo run --release --bin alm-train -- \
+//     run var/config/run/denoise_alm_4m.jsonc
+// Cross-stage stt/tts runs warm-start off this stage's trunk via
+// `load_weights_partial_on`.
+{
+	"schema": "alm.run.v1",
+	"name": "denoise_alm_4m",
+	"task": "denoise",
+	"model": "var/config/model/alm_4m.jsonc",
+	"datasets": ["var/config/dataset/denoise_v1.json"],
+	"training": "var/config/training/denoise_master.json",
+	"metrics": "var/metrics/denoise_alm_4m.jsonl"
+}

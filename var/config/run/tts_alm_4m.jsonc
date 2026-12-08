@@ -1,0 +1,14 @@
+// TTS stage on the ~4M grown trunk — curriculum stage 3. Spectral
+// log-magnitude regression over the staged tts/v1 LJSpeech pack;
+// uniform-duration char expansion (v0 pilot) and Griffin–Lim vocoding.
+// Trunk warm-starts from the denoise stage via load_weights_partial_on.
+{
+	"schema": "alm.run.v1",
+	"name": "tts_alm_4m",
+	"task": "tts",
+	"model": "var/config/model/alm_4m.jsonc",
+	"datasets": ["var/config/dataset/tts_v1.json"],
+	"training": "var/config/training/tts_master.json",
+	"from": "var/model/dev/alm/denoise_alm_4m/denoise_alm_4m.oam",
+	"metrics": "var/metrics/tts_alm_4m.jsonl"
+}
