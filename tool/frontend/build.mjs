@@ -1,4 +1,5 @@
-import { rm } from 'node:fs/promises';
+import { cp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 
 if (process.argv.includes('--clean')) {
   for (const profile of ['debug', 'release']) {
@@ -30,4 +31,9 @@ if (!result.success) {
   for (const log of result.logs) console.error(log);
   process.exit(1);
 }
+
+if (existsSync('src/frontend/public')) {
+  await cp('src/frontend/public', outdir, { recursive: true });
+}
+
 console.log(`alm frontend -> ${outdir}`);

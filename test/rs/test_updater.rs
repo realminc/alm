@@ -10,8 +10,8 @@ use alm::runtime_root::{ModelSource, RuntimeLayout, load_active_state, resolve_m
 use alm::serve::PROTOCOL_VERSION;
 use alm::updater::{
 	InstallOptions, RELEASE_SCHEMA, check_update_status, compare_semver, current_arch, current_os,
-	hex_encode, install_bundle, load_public_key, rollback, sha256_hex, sign_release_value,
-	verify_active_denoise_model, verify_release_signature,
+	hex_encode, install_bundle, load_public_key, parse_sha256sums_entry, release_asset_name,
+	rollback, sha256_hex, sign_release_value, verify_active_denoise_model, verify_release_signature,
 };
 use oa::Error;
 use oa::crypto::pqc::{Keypair, generate_keypair};
@@ -456,4 +456,40 @@ fn pre_activation_binary_health_check_executes_and_cleans_up_on_failure() {
 	for d in [&good_bundle, &bad_bundle, &root] {
 		let _ = std::fs::remove_dir_all(d);
 	}
+}
+
+#[test]
+fn sha256sums_parser_and_release_asset_names_match_all_supported_platforms() {
+	assert_eq!(
+		release_asset_name("0.9.1", "linux", "x86_64").unwrap(),
+		"alm-0.9.1-linux-x86_64.tar.gz"
+	);
+	assert_eq!(
+		release_asset_name("0.9.1", "macos", "aarch64").unwrap(),
+		"alm-0.9.1-macos-aarch64.tar.gz"
+	);
+	assert_eq!(
+		release_asset_name("0.9.1", "windows", "x86_64").unwrap(),
+		"alm-0.9.1-windows-x86_64.zip"
+	);
+	assert!(release_asset_name("0.9.1", "plan9", "x86_64").is_err());
+
+	let sums = concat!(
+		"# release checksums\n",
+		"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA  alm-0.9.1-linux-x86_64.tar.gz\n",
+		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *alm-0.9.1-windows-x86_64.zip\n",
+		"not-a-valid-sha  alm-0.9.1-macos-aarch64.tar.gz\n",
+	);
+	assert_eq!(
+		parse_sha256sums_entry(sums, "alm-0.9.1-linux-x86_64.tar.gz").as_deref(),
+		Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	);
+	assert_eq!(
+		parse_sha256sums_entry(sums, "alm-0.9.1-windows-x86_64.zip").as_deref(),
+		Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	);
+	assert_eq!(
+		parse_sha256sums_entry(sums, "alm-0.9.1-macos-aarch64.tar.gz"),
+		None
+	);
 }

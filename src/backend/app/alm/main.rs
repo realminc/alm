@@ -35,6 +35,7 @@ struct Args {
 	pubkey: String,
 	require_signature: bool,
 	skip_healthcheck: bool,
+	target_version: String,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -135,6 +136,22 @@ fn main() -> Result<(), Box<dyn Error>> {
 			"skip spawning `<staged_bin> version` before activating",
 		);
 		install_cmd.add_flag(
+			"--json",
+			|a: &mut Args, v: bool| a.json = v,
+			"emit machine-readable JSON output",
+		);
+	}
+	{
+		let update_cmd = cli.add_subcommand(
+			"update",
+			"download, verify, and atomically install the latest ALM release for this OS into the runtime root",
+		);
+		update_cmd.add_option(
+			"--version",
+			|a: &mut Args| &mut a.target_version,
+			"explicit release version to install (defaults to latest GitHub release)",
+		);
+		update_cmd.add_flag(
 			"--json",
 			|a: &mut Args, v: bool| a.json = v,
 			"emit machine-readable JSON output",
@@ -364,6 +381,24 @@ fn main() -> Result<(), Box<dyn Error>> {
 				);
 				if let Some(prev) = &report.previous_version {
 					println!("Previous version: {prev} (run `alm rollback` to restore)");
+				}
+			}
+			Ok(())
+		}
+		"update" => {
+			let args = cli.config();
+			let root = runtime_root::default_runtime_root()?;
+			let target = (!args.target_version.is_empty()).then_some(args.target_version.as_str());
+			let report = updater::update_from_github(&root, env!("CARGO_PKG_VERSION"), target)?;
+			if args.json {
+				println!(
+					"{}",
+					serde_json::to_string_pretty(&updater::update_apply_report_to_json(&report))?
+				);
+			} else {
+				println!("{}", report.message);
+				if let Some(bin) = &report.binary_path {
+					println!("Runtime binary: {}", bin.display());
 				}
 			}
 			Ok(())

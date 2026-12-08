@@ -79,7 +79,7 @@ def write_archive(bundle_dir: Path, target_os: str, archive_format: str) -> Path
     if fmt == "auto":
         fmt = "zip" if target_os == "windows" else "tar.gz"
     if fmt == "zip":
-        archive = bundle_dir.with_suffix(".zip")
+        archive = bundle_dir.parent / f"{bundle_dir.name}.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for file_path in sorted(bundle_dir.rglob("*")):
                 if file_path.is_file():

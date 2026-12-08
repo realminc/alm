@@ -43,6 +43,9 @@ pub const SIGNATURE_ALGORITHM: &str = "ml-dsa-65";
 /// for `GET /v1/updates` checks.
 pub const UPDATE_MANIFEST_ENV: &str = "ALM_UPDATE_MANIFEST";
 
+/// Canonical public GitHub repository hosting ALM release archives and checksums.
+pub const GITHUB_REPO: &str = "realminc/alm";
+
 /// Canonical OS identifier for the current build target.
 pub const fn current_os() -> &'static str {
 	std::env::consts::OS
@@ -1319,4 +1322,294 @@ pub fn rollback_report_to_json(report: &RollbackReport) -> Value {
 pub fn verify_active_denoise_model(root: &Path) -> Result<()> {
 	let _ = runtime_root::resolve_model("denoise", "", "", root, None)?;
 	Ok(())
+}
+
+/// Outcome returned by [`update_from_github`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateApplyReport {
+	pub status: &'static str,
+	pub version: String,
+	pub previous_version: Option<String>,
+	pub already_up_to_date: bool,
+	pub binary_path: Option<PathBuf>,
+	pub restart_required: bool,
+	pub message: String,
+}
+
+/// Format an [`UpdateApplyReport`] as a JSON object for CLI and HTTP responses.
+pub fn update_apply_report_to_json(report: &UpdateApplyReport) -> Value {
+	json!({
+		"status": report.status,
+		"version": report.version,
+		"previousVersion": report.previous_version,
+		"alreadyUpToDate": report.already_up_to_date,
+		"binaryPath": report.binary_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+		"restartRequired": report.restart_required,
+		"message": report.message,
+	})
+}
+
+/// Build the canonical GitHub Release archive filename for a version/platform pair.
+pub fn release_asset_name(version: &str, os: &str, arch: &str) -> Result<String> {
+	validate_version_segment(version, "version")?;
+	let ext = match os {
+		"windows" => "zip",
+		"linux" | "macos" => "tar.gz",
+		other => {
+			return Err(Error::invalid_argument(format!(
+				"unsupported target OS for release bundle: {other:?}"
+			)));
+		}
+	};
+	Ok(format!("alm-{version}-{os}-{arch}.{ext}"))
+}
+
+/// Look up the lowercase 64-hex SHA-256 digest for `filename` inside a
+/// `SHA256SUMS.txt` file (`<hex>  <filename>` or `<hex> *<filename>`).
+pub fn parse_sha256sums_entry(contents: &str, filename: &str) -> Option<String> {
+	for line in contents.lines() {
+		let trimmed = line.trim();
+		if trimmed.is_empty() || trimmed.starts_with('#') {
+			continue;
+		}
+		let mut parts = trimmed.split_whitespace();
+		let Some(hash) = parts.next() else {
+			continue;
+		};
+		let Some(raw_name) = parts.next() else {
+			continue;
+		};
+		let name = raw_name.trim_start_matches('*');
+		if name == filename
+			&& let Ok(valid) = validate_sha256_hex(hash, filename)
+		{
+			return Some(valid);
+		}
+	}
+	None
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+	fn drop(&mut self) {
+		let _ = std::fs::remove_dir_all(&self.0);
+	}
+}
+
+fn curl_binary() -> &'static str {
+	if cfg!(windows) { "curl.exe" } else { "curl" }
+}
+
+fn fetch_url_to_bytes(url: &str, accept_json: bool) -> Result<Vec<u8>> {
+	let mut cmd = Command::new(curl_binary());
+	cmd.args(["-fsSL", "--connect-timeout", "15", "--max-time", "60"]);
+	cmd.args([
+		"-H",
+		concat!("User-Agent: alm-updater/", env!("CARGO_PKG_VERSION")),
+	]);
+	if accept_json {
+		cmd.args(["-H", "Accept: application/vnd.github+json"]);
+	}
+	cmd.arg(url);
+	let out = cmd
+		.output()
+		.map_err(|e| Error::io("execute curl to check releases", e))?;
+	if !out.status.success() {
+		let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+		return Err(Error::invalid_argument(format!(
+			"failed to fetch {url}: {stderr}"
+		)));
+	}
+	Ok(out.stdout)
+}
+
+fn download_url_to_file(url: &str, dest: &Path) -> Result<()> {
+	let out = Command::new(curl_binary())
+		.args([
+			"-fsSL",
+			"--connect-timeout",
+			"15",
+			"--max-time",
+			"600",
+			"-H",
+			concat!("User-Agent: alm-updater/", env!("CARGO_PKG_VERSION")),
+			"-o",
+		])
+		.arg(dest)
+		.arg(url)
+		.output()
+		.map_err(|e| Error::io("execute curl to download release", e))?;
+	if !out.status.success() {
+		let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+		return Err(Error::invalid_argument(format!(
+			"failed to download {url}: {stderr}"
+		)));
+	}
+	Ok(())
+}
+
+fn extract_release_archive(archive: &Path, dest: &Path) -> Result<()> {
+	std::fs::create_dir_all(dest).map_err(|e| Error::io("create extract directory", e))?;
+	#[cfg(windows)]
+	{
+		let tar_res = Command::new("tar.exe")
+			.arg("-xf")
+			.arg(archive)
+			.arg("-C")
+			.arg(dest)
+			.output();
+		if let Ok(out) = tar_res
+			&& out.status.success()
+		{
+			return Ok(());
+		}
+		let ps = Command::new("powershell")
+			.args([
+				"-NoProfile",
+				"-NonInteractive",
+				"-Command",
+				"Expand-Archive -LiteralPath $env:ALM_ZIP -DestinationPath $env:ALM_OUT -Force",
+			])
+			.env("ALM_ZIP", archive)
+			.env("ALM_OUT", dest)
+			.output()
+			.map_err(|e| Error::io("extract release zip archive", e))?;
+		if !ps.status.success() {
+			let stderr = String::from_utf8_lossy(&ps.stderr).trim().to_string();
+			return Err(Error::invalid_argument(format!(
+				"failed to extract release archive: {stderr}"
+			)));
+		}
+		Ok(())
+	}
+	#[cfg(not(windows))]
+	{
+		let out = Command::new("tar")
+			.arg("-xzf")
+			.arg(archive)
+			.arg("-C")
+			.arg(dest)
+			.output()
+			.map_err(|e| Error::io("extract release tar.gz archive", e))?;
+		if !out.status.success() {
+			let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+			return Err(Error::invalid_argument(format!(
+				"failed to extract release archive: {stderr}"
+			)));
+		}
+		Ok(())
+	}
+}
+
+/// Download, SHA-256 verify, and atomically install the latest (or requested)
+/// GitHub Release bundle for the current OS/architecture into `root`.
+pub fn update_from_github(
+	root: &Path,
+	current_version: &str,
+	target_version: Option<&str>,
+) -> Result<UpdateApplyReport> {
+	let resolved_version = match target_version.map(str::trim).filter(|s| !s.is_empty()) {
+		Some(explicit) => {
+			let cleaned = explicit.strip_prefix('v').unwrap_or(explicit);
+			validate_version_segment(cleaned, "version")?;
+			cleaned.to_string()
+		}
+		None => {
+			let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+			let body = fetch_url_to_bytes(&api_url, true)?;
+			let doc: Value = serde_json::from_slice(&body)
+				.map_err(|e| Error::invalid_argument(format!("invalid GitHub release JSON: {e}")))?;
+			let tag = doc
+				.get("tag_name")
+				.and_then(Value::as_str)
+				.ok_or_else(|| Error::invalid_argument("GitHub release response missing tag_name"))?;
+			let cleaned = tag.strip_prefix('v').unwrap_or(tag);
+			validate_version_segment(cleaned, "version")?;
+			cleaned.to_string()
+		}
+	};
+
+	let active = load_active_state(root).unwrap_or_default();
+	let effective_current = active
+		.runtime_version
+		.clone()
+		.unwrap_or_else(|| current_version.to_string());
+	if target_version.is_none()
+		&& compare_semver(&resolved_version, &effective_current) != Ordering::Greater
+	{
+		return Ok(UpdateApplyReport {
+			status: "up_to_date",
+			version: effective_current.clone(),
+			previous_version: None,
+			already_up_to_date: true,
+			binary_path: None,
+			restart_required: false,
+			message: format!("ALM {effective_current} is already up to date."),
+		});
+	}
+
+	let os = current_os();
+	let arch = current_arch();
+	let asset = release_asset_name(&resolved_version, os, arch)?;
+	let base_url = format!("https://github.com/{GITHUB_REPO}/releases/download/v{resolved_version}");
+
+	let stamp = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_nanos())
+		.unwrap_or(0);
+	let tmp_root = std::env::temp_dir().join(format!("alm-update-{}-{stamp}", std::process::id()));
+	std::fs::create_dir_all(&tmp_root)
+		.map_err(|e| Error::io("create temporary update directory", e))?;
+	let _guard = TempDirGuard(tmp_root.clone());
+
+	let sums_bytes = fetch_url_to_bytes(&format!("{base_url}/SHA256SUMS.txt"), false)?;
+	let sums_text = String::from_utf8(sums_bytes)
+		.map_err(|_| Error::invalid_argument("SHA256SUMS.txt is not valid UTF-8"))?;
+	let expected_sha = parse_sha256sums_entry(&sums_text, &asset).ok_or_else(|| {
+		Error::invalid_argument(format!(
+			"SHA256SUMS.txt for v{resolved_version} has no entry for {asset}"
+		))
+	})?;
+
+	let archive_path = tmp_root.join(&asset);
+	download_url_to_file(&format!("{base_url}/{asset}"), &archive_path)?;
+	let (actual_sha, _) = sha256_file(&archive_path)?;
+	if actual_sha != expected_sha {
+		return Err(Error::invalid_argument(format!(
+			"SHA-256 mismatch for {asset}: expected {expected_sha}, found {actual_sha}"
+		)));
+	}
+
+	let extract_dir = tmp_root.join("extract");
+	extract_release_archive(&archive_path, &extract_dir)?;
+
+	let bundle_dir = extract_dir.join(format!("alm-{resolved_version}-{os}-{arch}"));
+	if !bundle_dir.join("release.json").is_file() {
+		return Err(Error::invalid_argument(format!(
+			"extracted release archive missing {}/release.json",
+			bundle_dir.display()
+		)));
+	}
+
+	let report = install_bundle(&bundle_dir, root, &InstallOptions::default(), |r| {
+		if !r.installed_models.is_empty() {
+			verify_active_denoise_model(root)?;
+		}
+		Ok(())
+	})?;
+
+	Ok(UpdateApplyReport {
+		status: "updated",
+		version: report.version.clone(),
+		previous_version: report.previous_version,
+		already_up_to_date: false,
+		binary_path: Some(report.binary_path),
+		restart_required: true,
+		message: format!(
+			"Installed ALM {} into {}. Restart ALM to run the updated version.",
+			report.version,
+			root.display()
+		),
+	})
 }

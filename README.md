@@ -8,6 +8,22 @@ Audio model training, serving, and Studio desktop/web tooling built on the [OA](
 
 `alm` is a Rust library, cross-platform CLI/local server, and Bun/React Studio interface. It owns model architecture, audio inference, and local serving; OA owns Vulkan compute graph execution.
 
+## Quick install
+
+Install ALM (runtime, Studio UI, and 48 kHz denoise model) into `~/.alm/` (Linux/macOS) or `%LOCALAPPDATA%\Realm\ALM\` (Windows) and launch local Studio:
+
+```bash
+# Linux (x86_64) & macOS (Apple Silicon; also sets up KosmicKrisp via Homebrew)
+curl -fsSL https://alm.realm.ws/install.sh | sh
+```
+
+```powershell
+# Windows (x86_64)
+irm https://alm.realm.ws/install.ps1 | iex
+```
+
+Start, stop, update, and rollback controls are available from the **About** modal inside local Studio (`http://127.0.0.1:4821`).
+
 ## Current commands
 
 ```bash
@@ -16,6 +32,7 @@ alm devices                                      # list selectable Vulkan device
 alm serve --open                                 # start local HTTP inference + Studio server (127.0.0.1:4821)
 alm models list                                  # inspect installed models and runtime root
 alm install --from <bundle-dir>                  # verify & atomically install an offline release bundle
+alm update                                       # download, SHA-256 verify, and install the latest release
 alm rollback                                     # atomically restore the previous runtime/model version
 alm denoise input.wav output.wav --model model.oam
 alm transcribe input.wav --model stt.oam --model-config alm_4m.jsonc
@@ -38,7 +55,7 @@ ALM compiles natively on **Linux (`x86_64`)**, **Windows (`x86_64`)**, and **mac
 
 - **Linux:** Any Vulkan 1.3 driver (Mesa Intel/AMD, NVIDIA, or Lavapipe).
 - **Windows:** Standard GPU Vulkan drivers (`vulkan-1.dll`).
-- **macOS (Apple Silicon M1+):** Install a Vulkan loader (`libvulkan.dylib`) with a Metal-backed Vulkan 1.3 ICD such as **KosmicKrisp** (Mesa) or the LunarG Vulkan SDK / MoltenVK, and point `VK_DRIVER_FILES` (and `DYLD_LIBRARY_PATH` if needed) at the ICD and loader before running `alm devices` or `alm serve`.
+- **macOS (Apple Silicon M1+):** Requires **KosmicKrisp** (Mesa Vulkan-on-Metal, macOS 26+ / Metal 4) and `vulkan-loader`. The `install.sh` script installs `brew install mesa vulkan-loader` automatically when Homebrew is present and configures `VK_DRIVER_FILES` inside `~/.alm/bin/alm` (LunarG Vulkan SDK `com.lunarg.vulkan.kosmic` is also auto-detected).
 
 Building from source requires Rust (pinned in `rust-toolchain.toml`), Shader Slang (`slangc`), and `spirv-val` (`spirv-tools`) on `PATH` (or via `SLANGC` / `SPIRV_VAL`).
 

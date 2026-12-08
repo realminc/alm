@@ -2,6 +2,7 @@ import { RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AboutDialog } from "./components/AboutDialog";
 import { AudioViewer } from "./components/AudioViewer";
+import { DownloadDialog } from "./components/DownloadDialog";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { ClipDetails, EnhanceInspector } from "./components/Inspector";
@@ -41,6 +42,7 @@ export function App(): React.JSX.Element {
 	const enhanceAbort = useRef<AbortController | null>(null);
 	const fileInput = useRef<HTMLInputElement>(null);
 	const aboutDialog = useRef<HTMLDialogElement>(null);
+	const downloadDialog = useRef<HTMLDialogElement>(null);
 
 	const clip = imported ?? demoClip;
 	const demo = Boolean(demoClip && !imported);
@@ -85,6 +87,12 @@ export function App(): React.JSX.Element {
 		});
 		return () => controller.abort();
 	}, []);
+
+	async function refreshCapabilities(): Promise<void> {
+		const next = await fetchCapabilities();
+		setCapabilities(next);
+		setCapabilitiesChecked(true);
+	}
 
 	function cancelEnhance(): void {
 		enhanceAbort.current?.abort();
@@ -156,7 +164,7 @@ export function App(): React.JSX.Element {
 	const unavailableReason = !capabilitiesChecked
 		? undefined
 		: capabilities === null
-			? "Web preview mode — run `alm serve` locally for on-device Vulkan enhancement."
+			? "Web preview mode — click Download to install ALM locally for on-device Vulkan enhancement."
 			: !capabilities.backend.available
 				? capabilities.backend.error ?? "Local OA Vulkan runtime is unavailable on this machine."
 				: !capabilities.denoise.ready
@@ -166,15 +174,23 @@ export function App(): React.JSX.Element {
 	return (
 		<>
 			<Header
+				localConnected={capabilities !== null}
+				onOpenDownload={() => downloadDialog.current?.showModal()}
 				onOpenAbout={() => {
 					aboutDialog.current?.showModal();
-					void fetchCapabilities().then((next) => {
-						setCapabilities(next);
-						setCapabilitiesChecked(true);
-					});
+					void refreshCapabilities();
 				}}
 			/>
-			<AboutDialog dialogRef={aboutDialog} capabilities={capabilities} />
+			<DownloadDialog
+				dialogRef={downloadDialog}
+				localConnected={capabilities !== null}
+			/>
+			<AboutDialog
+				dialogRef={aboutDialog}
+				capabilities={capabilities}
+				onCapabilitiesChange={setCapabilities}
+				onOpenDownload={() => downloadDialog.current?.showModal()}
+			/>
 			<main
 				className="main"
 				onDragOver={(event) => event.preventDefault()}

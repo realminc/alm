@@ -1,0 +1,273 @@
+#!/bin/sh
+# ALM Studio installer for Linux (x86_64) and macOS (Apple Silicon).
+#
+# Usage:
+#   curl -fsSL https://alm.realm.ws/install.sh | sh
+#
+# Optional environment variables:
+#   ALM_HOME        Install root (default: $HOME/.alm)
+#   ALM_VERSION     Explicit version to install (default: latest GitHub release)
+#   ALM_PORT        Loopback port for `alm serve` (default: 4821)
+#   ALM_NO_LAUNCH   Set to 1 to install without starting `alm serve --open`
+#   ALM_SKIP_DRIVER Set to 1 on macOS to skip Homebrew KosmicKrisp install
+
+set -eu
+
+REPO="realminc/alm"
+ALM_HOME="${ALM_HOME:-$HOME/.alm}"
+ALM_PORT="${ALM_PORT:-4821}"
+ALM_NO_LAUNCH="${ALM_NO_LAUNCH:-0}"
+ALM_SKIP_DRIVER="${ALM_SKIP_DRIVER:-0}"
+
+say() {
+	printf '[alm] %s\n' "$*"
+}
+
+fail() {
+	printf '[alm] error: %s\n' "$*" >&2
+	exit 1
+}
+
+need_cmd() {
+	command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
+}
+
+detect_platform() {
+	raw_os="$(uname -s)"
+	raw_arch="$(uname -m)"
+
+	case "$raw_os" in
+		Linux)  TARGET_OS="linux" ;;
+		Darwin) TARGET_OS="macos" ;;
+		*)      fail "unsupported OS: $raw_os (see https://alm.realm.ws/install.ps1 for Windows)" ;;
+	esac
+
+	case "$raw_arch" in
+		x86_64|amd64)  TARGET_ARCH="x86_64" ;;
+		arm64|aarch64) TARGET_ARCH="aarch64" ;;
+		*)             fail "unsupported CPU architecture: $raw_arch" ;;
+	esac
+
+	if [ "$TARGET_OS" = "linux" ] && [ "$TARGET_ARCH" != "x86_64" ]; then
+		fail "prebuilt Linux bundles currently target x86_64 (found $raw_arch)"
+	fi
+	if [ "$TARGET_OS" = "macos" ] && [ "$TARGET_ARCH" != "aarch64" ]; then
+		fail "prebuilt macOS bundles require Apple Silicon arm64 (found $raw_arch)"
+	fi
+}
+
+resolve_version() {
+	if [ -n "${ALM_VERSION:-}" ]; then
+		VERSION="${ALM_VERSION#v}"
+		return
+	fi
+	say "Checking latest release from github.com/$REPO..."
+	api_json="$(curl -fsSL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/latest")" \
+		|| fail "could not query GitHub Releases API"
+	tag="$(printf '%s\n' "$api_json" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+	[ -n "$tag" ] || fail "could not determine latest release tag from GitHub"
+	VERSION="${tag#v}"
+}
+
+sha256_file() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print tolower($1)}'
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 "$1" | awk '{print tolower($1)}'
+	else
+		fail "neither sha256sum nor shasum found to verify release checksum"
+	fi
+}
+
+find_macos_kosmickrisp_icd() {
+	for candidate in \
+		"/opt/homebrew/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
+		"/usr/local/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
+		"/usr/local/share/vulkan/icd.d/libkosmickrisp_icd.json" \
+		"$HOME"/VulkanSDK/*/macOS/share/vulkan/icd.d/libkosmickrisp_icd.json; do
+		if [ -f "$candidate" ]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+ensure_macos_vulkan_driver() {
+	[ "$TARGET_OS" = "macos" ] || return 0
+	if icd="$(find_macos_kosmickrisp_icd)"; then
+		say "Found KosmicKrisp Vulkan driver: $icd"
+		return 0
+	fi
+	if [ "$ALM_SKIP_DRIVER" = "1" ]; then
+		say "Skipping macOS KosmicKrisp setup (ALM_SKIP_DRIVER=1)."
+		return 0
+	fi
+
+	mac_ver="$(sw_vers -productVersion 2>/dev/null || printf 'unknown')"
+	mac_major="$(printf '%s' "$mac_ver" | awk -F. '{print $1}')"
+	if [ -n "$mac_major" ] && [ "$mac_major" -lt 26 ] 2>/dev/null; then
+		say "Notice: macOS $mac_ver detected. KosmicKrisp requires macOS 26+ (Metal 4)."
+	fi
+
+	if command -v brew >/dev/null 2>&1; then
+		say "Installing KosmicKrisp (Mesa Vulkan-on-Metal) and Vulkan Loader via Homebrew..."
+		if brew install mesa vulkan-loader; then
+			if icd="$(find_macos_kosmickrisp_icd)"; then
+				say "KosmicKrisp Vulkan driver ready: $icd"
+			else
+				say "Homebrew mesa + vulkan-loader installed. If KosmicKrisp ICD is absent on this macOS version, install LunarG Vulkan SDK (com.lunarg.vulkan.kosmic) from https://vulkan.lunarg.com."
+			fi
+		else
+			say "Warning: Homebrew installation failed. Install KosmicKrisp manually via 'brew install mesa vulkan-loader' or LunarG Vulkan SDK (https://vulkan.lunarg.com)."
+		fi
+	else
+		say "Warning: Homebrew not found. To enable Vulkan GPU acceleration on Apple Silicon:"
+		say "  Option 1: Install Homebrew (https://brew.sh) then run: brew install mesa vulkan-loader"
+		say "  Option 2: Install LunarG Vulkan SDK with KosmicKrisp (com.lunarg.vulkan.kosmic) from https://vulkan.lunarg.com"
+	fi
+}
+
+write_launcher() {
+	mkdir -p "$ALM_HOME/bin"
+	launcher="$ALM_HOME/bin/alm"
+	{
+		printf '%s\n' '#!/bin/sh' 'set -eu'
+		printf 'DEFAULT_ALM_HOME="%s"\n' "$ALM_HOME"
+		cat <<'LAUNCHER'
+ALM_HOME="${ALM_HOME:-$DEFAULT_ALM_HOME}"
+
+resolve_active_version() {
+	if [ -f "$ALM_HOME/active.json" ]; then
+		awk '
+			/"runtime"[[:space:]]*:/ { in_rt = 1; next }
+			in_rt && /"version"[[:space:]]*:/ {
+				if (match($0, /"version"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+					v = substr($0, RSTART, RLENGTH)
+					sub(/^.*"version"[[:space:]]*:[[:space:]]*"/, "", v)
+					sub(/"$/, "", v)
+					print v
+					exit
+				}
+			}
+			in_rt && /\}/ { in_rt = 0 }
+		' "$ALM_HOME/active.json"
+	fi
+}
+
+VER="$(resolve_active_version || true)"
+if [ -z "$VER" ] && [ -d "$ALM_HOME/runtime" ]; then
+	VER="$(ls -1 "$ALM_HOME/runtime" | sort | tail -n 1 || true)"
+fi
+
+BIN="$ALM_HOME/runtime/$VER/alm"
+if [ -z "$VER" ] || [ ! -x "$BIN" ]; then
+	printf '[alm] error: no installed ALM runtime found under %s\n' "$ALM_HOME" >&2
+	printf '[alm] reinstall with: curl -fsSL https://alm.realm.ws/install.sh | sh\n' >&2
+	exit 1
+fi
+
+if [ "$(uname -s)" = "Darwin" ]; then
+	if [ -z "${VK_DRIVER_FILES:-}" ]; then
+		for icd in \
+			"/opt/homebrew/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
+			"/usr/local/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json" \
+			"/usr/local/share/vulkan/icd.d/libkosmickrisp_icd.json" \
+			"$HOME"/VulkanSDK/*/macOS/share/vulkan/icd.d/libkosmickrisp_icd.json \
+			"/opt/homebrew/share/vulkan/icd.d/MoltenVK_icd.json" \
+			"/usr/local/share/vulkan/icd.d/MoltenVK_icd.json"; do
+			if [ -f "$icd" ]; then
+				export VK_DRIVER_FILES="$icd"
+				break
+			fi
+		done
+	fi
+	export DYLD_FALLBACK_LIBRARY_PATH="/opt/homebrew/lib:/usr/local/lib:${DYLD_FALLBACK_LIBRARY_PATH:-}"
+fi
+
+export ALM_HOME
+exec "$BIN" "$@"
+LAUNCHER
+	} >"$launcher"
+	chmod 0755 "$launcher"
+
+	# Link into ~/.local/bin when installing into the default ~/.alm root.
+	if [ "$ALM_HOME" = "$HOME/.alm" ]; then
+		if mkdir -p "$HOME/.local/bin" 2>/dev/null; then
+			ln -sf "$launcher" "$HOME/.local/bin/alm"
+		fi
+	fi
+}
+
+open_browser() {
+	url="$1"
+	if [ "$TARGET_OS" = "macos" ]; then
+		open "$url" >/dev/null 2>&1 || true
+	elif command -v xdg-open >/dev/null 2>&1; then
+		xdg-open "$url" >/dev/null 2>&1 || true
+	fi
+}
+
+main() {
+	need_cmd curl
+	need_cmd tar
+	detect_platform
+	resolve_version
+
+	ASSET="alm-${VERSION}-${TARGET_OS}-${TARGET_ARCH}.tar.gz"
+	BASE_URL="https://github.com/${REPO}/releases/download/v${VERSION}"
+
+	TMPDIR_ALM="$(mktemp -d "${TMPDIR:-/tmp}/alm-install.XXXXXX")"
+	trap 'rm -rf "$TMPDIR_ALM"' EXIT INT TERM
+
+	say "Downloading ALM v${VERSION} (${TARGET_OS}-${TARGET_ARCH})..."
+	curl -fsSL -o "$TMPDIR_ALM/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt" \
+		|| fail "failed to download SHA256SUMS.txt for v${VERSION}"
+	curl -fL --progress-bar -o "$TMPDIR_ALM/$ASSET" "${BASE_URL}/${ASSET}" \
+		|| fail "failed to download ${ASSET}"
+
+	expected_sha="$(awk -v name="$ASSET" '$2 == name || $2 == ("*" name) { print tolower($1); exit }' "$TMPDIR_ALM/SHA256SUMS.txt")"
+	[ -n "$expected_sha" ] || fail "SHA256SUMS.txt does not list ${ASSET}"
+	actual_sha="$(sha256_file "$TMPDIR_ALM/$ASSET")"
+	if [ "$actual_sha" != "$expected_sha" ]; then
+		fail "SHA-256 verification failed for ${ASSET} (expected ${expected_sha}, got ${actual_sha})"
+	fi
+	say "Verified SHA-256: ${actual_sha}"
+
+	tar -xzf "$TMPDIR_ALM/$ASSET" -C "$TMPDIR_ALM"
+	BUNDLE_DIR="$TMPDIR_ALM/alm-${VERSION}-${TARGET_OS}-${TARGET_ARCH}"
+	[ -f "$BUNDLE_DIR/release.json" ] || fail "archive missing release.json"
+
+	say "Installing into ${ALM_HOME}..."
+	ALM_HOME="$ALM_HOME" "$BUNDLE_DIR/bin/alm" install --from "$BUNDLE_DIR"
+
+	ensure_macos_vulkan_driver
+	write_launcher
+
+	say "Installed ALM v${VERSION} into ${ALM_HOME}"
+	say "Launcher: ${ALM_HOME}/bin/alm"
+	case ":${PATH:-}:" in
+		*":${ALM_HOME}/bin:"*|*":${HOME}/.local/bin:"*) ;;
+		*)
+			say "Tip: add ALM to your PATH:"
+			say "  export PATH=\"${ALM_HOME}/bin:\$PATH\""
+			;;
+	esac
+
+	if [ "$ALM_NO_LAUNCH" = "1" ]; then
+		say "Run '${ALM_HOME}/bin/alm serve --open' whenever you are ready."
+		return 0
+	fi
+
+	url="http://127.0.0.1:${ALM_PORT}"
+	if curl -fsS --max-time 2 "${url}/healthz" >/dev/null 2>&1; then
+		say "ALM Studio is already running at ${url} (stop it from About to restart on v${VERSION})."
+		open_browser "$url"
+		return 0
+	fi
+
+	say "Starting ALM Studio at ${url} (stop anytime from the About modal or Ctrl+C)..."
+	exec "$ALM_HOME/bin/alm" serve --port "$ALM_PORT" --open </dev/null
+}
+
+main "$@"

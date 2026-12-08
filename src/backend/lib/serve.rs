@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -577,6 +577,8 @@ pub struct ServerState {
 	pub runtime_root: PathBuf,
 	pub repo_root: Option<PathBuf>,
 	pub backend: Arc<dyn InferenceBackend>,
+	pub shutdown: Arc<AtomicBool>,
+	pub wake_on_stop: bool,
 }
 
 impl ServerState {
@@ -634,6 +636,9 @@ impl ServerState {
 			("POST", "/v1/audio/denoise") => self.handle_denoise(req),
 			("POST", "/v1/audio/spectrogram") => self.handle_spectrogram(req, query),
 			("POST", "/v1/audio/transcriptions") => self.handle_transcriptions(req),
+			("POST", "/v1/control/stop") => self.handle_control_stop(req),
+			("POST", "/v1/control/update") => self.handle_control_update(req),
+			("POST", "/v1/control/rollback") => self.handle_control_rollback(req),
 			("GET" | "HEAD", _) if self.static_dir.is_some() => {
 				self.handle_static(path, req.method == "HEAD")
 			}
@@ -720,6 +725,7 @@ impl ServerState {
 			"locality": "desktop-local",
 			"runtimeRoot": self.runtime_root.to_string_lossy(),
 			"authRequired": self.require_auth,
+			"controlEnabled": true,
 			"ready": caps.backend_available && caps.denoise_ready,
 			"backend": {
 				"available": caps.backend_available,
@@ -866,6 +872,69 @@ impl ServerState {
 		)
 	}
 
+	fn handle_control_stop(&self, req: &HttpRequest) -> HttpResponse {
+		if let Err(resp) = self.check_auth(req) {
+			return resp;
+		}
+		self.shutdown.store(true, Ordering::SeqCst);
+		if self.wake_on_stop && self.bound_port != 0 {
+			let port = self.bound_port;
+			let _ = std::thread::Builder::new()
+				.name("alm-shutdown-wake".to_string())
+				.spawn(move || {
+					std::thread::sleep(Duration::from_millis(40));
+					let _ = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port)));
+				});
+		}
+		HttpResponse::json(
+			200,
+			&json!({
+				"status": "stopping",
+				"message": "Local ALM server is stopping.",
+			}),
+		)
+	}
+
+	fn handle_control_update(&self, req: &HttpRequest) -> HttpResponse {
+		if let Err(resp) = self.check_auth(req) {
+			return resp;
+		}
+		match updater::update_from_github(&self.runtime_root, env!("CARGO_PKG_VERSION"), None) {
+			Ok(report) => HttpResponse::json(200, &updater::update_apply_report_to_json(&report)),
+			Err(err) => HttpResponse::error(502, "update_failed", err.to_string()),
+		}
+	}
+
+	fn handle_control_rollback(&self, req: &HttpRequest) -> HttpResponse {
+		if let Err(resp) = self.check_auth(req) {
+			return resp;
+		}
+		match updater::rollback(&self.runtime_root) {
+			Ok(report) => {
+				let mut body = updater::rollback_report_to_json(&report);
+				if let Some(obj) = body.as_object_mut() {
+					obj.insert(
+						"status".to_string(),
+						Value::String("rolled_back".to_string()),
+					);
+					obj.insert("restartRequired".to_string(), Value::Bool(true));
+					obj.insert(
+						"message".to_string(),
+						Value::String(format!(
+							"Restored ALM {}. Restart ALM to run the restored version.",
+							report
+								.restored_runtime_version
+								.as_deref()
+								.unwrap_or("previous")
+						)),
+					);
+				}
+				HttpResponse::json(200, &body)
+			}
+			Err(err) => HttpResponse::error(409, "rollback_failed", err.to_string()),
+		}
+	}
+
 	fn handle_static(&self, raw_path: &str, head_only: bool) -> HttpResponse {
 		let Some(root) = &self.static_dir else {
 			return HttpResponse::error(404, "not_found", "Static UI is not configured.");
@@ -911,10 +980,11 @@ pub fn run(config: &ServeConfig) -> std::result::Result<(), Box<dyn std::error::
 	let static_dir = config
 		.static_dir
 		.clone()
-		.or_else(|| auto_detect_static_dir(config.repo_root.as_deref()));
+		.or_else(|| auto_detect_static_dir(&config.runtime_root, config.repo_root.as_deref()));
 
 	let backend: Arc<dyn InferenceBackend> = Arc::new(WarmGpuBackend::start(config));
 	let caps = backend.capabilities();
+	let shutdown = Arc::new(AtomicBool::new(false));
 
 	let state = Arc::new(ServerState {
 		bound_port,
@@ -925,6 +995,8 @@ pub fn run(config: &ServeConfig) -> std::result::Result<(), Box<dyn std::error::
 		runtime_root: config.runtime_root.clone(),
 		repo_root: config.repo_root.clone(),
 		backend,
+		shutdown: Arc::clone(&shutdown),
+		wake_on_stop: true,
 	});
 
 	let url = format!("http://127.0.0.1:{bound_port}");
@@ -952,9 +1024,17 @@ pub fn run(config: &ServeConfig) -> std::result::Result<(), Box<dyn std::error::
 
 	let active_conns = Arc::new(AtomicUsize::new(0));
 	for incoming in listener.incoming() {
+		if shutdown.load(Ordering::SeqCst) {
+			println!("alm serve: shutting down gracefully");
+			break;
+		}
 		let Ok(stream) = incoming else {
 			continue;
 		};
+		if shutdown.load(Ordering::SeqCst) {
+			println!("alm serve: shutting down gracefully");
+			break;
+		}
 		if active_conns.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNECTIONS {
 			let _ = write_response(
 				&mut BufReader::new(stream).into_inner(),
@@ -1242,13 +1322,26 @@ pub fn generate_bearer_token() -> String {
 	hex
 }
 
-fn auto_detect_static_dir(repo_root: Option<&Path>) -> Option<PathBuf> {
-	if let Ok(exe) = std::env::current_exe()
-		&& let Some(dir) = exe.parent()
+fn auto_detect_static_dir(runtime_root: &Path, repo_root: Option<&Path>) -> Option<PathBuf> {
+	if let Ok(exe) = std::env::current_exe() {
+		for candidate in [Some(exe.clone()), std::fs::canonicalize(&exe).ok()]
+			.into_iter()
+			.flatten()
+		{
+			if let Some(dir) = candidate.parent() {
+				let beside = dir.join("frontend");
+				if beside.join("index.html").is_file() {
+					return Some(beside);
+				}
+			}
+		}
+	}
+	if let Ok(active) = runtime_root::load_active_state(runtime_root)
+		&& let Some(ver) = active.runtime_version
 	{
-		let beside = dir.join("frontend");
-		if beside.join("index.html").is_file() {
-			return Some(beside);
+		let fe = runtime_root::RuntimeLayout::new(runtime_root).runtime_frontend_dir(&ver);
+		if fe.join("index.html").is_file() {
+			return Some(fe);
 		}
 	}
 	if let Some(repo) = repo_root {
@@ -1371,6 +1464,7 @@ fn mime_for_path(path: &Path) -> &'static str {
 		"wav" => "audio/wav",
 		"json" => "application/json; charset=utf-8",
 		"woff2" => "font/woff2",
+		"sh" | "ps1" | "txt" => "text/plain; charset=utf-8",
 		_ => "application/octet-stream",
 	}
 }
@@ -1385,10 +1479,12 @@ const fn status_reason(status: u16) -> &'static str {
 		404 => "Not Found",
 		405 => "Method Not Allowed",
 		408 => "Request Timeout",
+		409 => "Conflict",
 		413 => "Payload Too Large",
 		415 => "Unsupported Media Type",
 		431 => "Request Header Fields Too Large",
 		500 => "Internal Server Error",
+		502 => "Bad Gateway",
 		503 => "Service Unavailable",
 		505 => "HTTP Version Not Supported",
 		507 => "Insufficient Storage",

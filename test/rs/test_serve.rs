@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use alm::denoise::{DEFAULT_FRAME, OVERLAP_SAMPLES, overlap_add_chunks};
 use alm::runtime_root::{
@@ -267,6 +267,8 @@ fn serve_enforces_host_origin_auth_and_container_sniffing() {
 			ready: true,
 			rate: 48_000,
 		}),
+		shutdown: Arc::new(AtomicBool::new(false)),
+		wake_on_stop: false,
 	};
 
 	// Healthz succeeds without auth.
@@ -398,6 +400,36 @@ fn serve_enforces_host_origin_auth_and_container_sniffing() {
 		minimal_wav_bytes(),
 	));
 	assert_eq!(stt.status, 503);
+
+	// Control endpoints enforce bearer auth and flip shutdown cleanly.
+	assert_eq!(caps["controlEnabled"], true);
+	let unauth_stop = state.dispatch(&make_request("POST", "/v1/control/stop", &[], Vec::new()));
+	assert_eq!(unauth_stop.status, 401);
+	assert!(!state.shutdown.load(Ordering::SeqCst));
+
+	let ok_stop = state.dispatch(&make_request(
+		"POST",
+		"/v1/control/stop",
+		&[("authorization", "Bearer secret-token-123")],
+		Vec::new(),
+	));
+	assert_eq!(ok_stop.status, 200);
+	assert!(state.shutdown.load(Ordering::SeqCst));
+
+	let unauth_rb = state.dispatch(&make_request(
+		"POST",
+		"/v1/control/rollback",
+		&[],
+		Vec::new(),
+	));
+	assert_eq!(unauth_rb.status, 401);
+	let no_prev_rb = state.dispatch(&make_request(
+		"POST",
+		"/v1/control/rollback",
+		&[("authorization", "Bearer secret-token-123")],
+		Vec::new(),
+	));
+	assert_eq!(no_prev_rb.status, 409);
 
 	// Static index.html injects per-launch bearer meta tag; traversal blocked.
 	let index = state.dispatch(&make_request("GET", "/", &[], Vec::new()));
