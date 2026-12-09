@@ -203,18 +203,82 @@ ALM_HOME="${ALM_HOME:-$DEFAULT_ALM_HOME}"
 ALM_PORT="${ALM_PORT:-$DEFAULT_ALM_PORT}"
 export ALM_HOME
 
-ARG="${1:-}"
 NO_BROWSER=0
-case "$ARG" in
-	--no-browser|*no-browser=1*) NO_BROWSER=1 ;;
-esac
+FORCE_RESTART=0
+for arg in "$@"; do
+	case "$arg" in
+		--no-browser|*no-browser=1*) NO_BROWSER=1 ;;
+		--restart|*restart=1*) FORCE_RESTART=1 ;;
+	esac
+done
 
-URL="http://127.0.0.1:${ALM_PORT}/#enhance"
-HEALTH="http://127.0.0.1:${ALM_PORT}/healthz"
+BASE_URL="http://127.0.0.1:${ALM_PORT}"
+URL="${BASE_URL}/#enhance"
+HEALTH="${BASE_URL}/healthz"
+CAPS="${BASE_URL}/v1/capabilities"
 LOG_FILE="${ALM_HOME}/serve.log"
+
+resolve_active_version() {
+	if [ -f "$ALM_HOME/active.json" ]; then
+		awk '
+			/"runtime"[[:space:]]*:/ { in_rt = 1; next }
+			in_rt && /"version"[[:space:]]*:/ {
+				if (match($0, /"version"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+					v = substr($0, RSTART, RLENGTH)
+					sub(/^.*"version"[[:space:]]*:[[:space:]]*"/, "", v)
+					sub(/"$/, "", v)
+					print v
+					exit
+				}
+			}
+			in_rt && /\}/ { in_rt = 0 }
+		' "$ALM_HOME/active.json"
+	fi
+}
 
 is_running() {
 	curl -fsS --max-time 1 "$HEALTH" >/dev/null 2>&1
+}
+
+root_ok() {
+	curl -fsS --max-time 1 "${BASE_URL}/" >/dev/null 2>&1
+}
+
+running_version() {
+	caps_json="$(curl -fsS --max-time 1 "$CAPS" 2>/dev/null || true)"
+	[ -n "$caps_json" ] || return 0
+	# Top-level "version" is the final "version" key in sorted JSON output.
+	printf '%s\n' "$caps_json" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+stop_stale_server() {
+	pids="$(ps -eo pid=,args= 2>/dev/null | awk -v port="$ALM_PORT" -v self="$$" '
+		$1 == self { next }
+		/(^|[\/[:space:]])alm[[:space:]]+serve([[:space:]]|$)/ {
+			has_port = ($0 ~ ("--port[[:space:]=]+" port "([[:space:]]|$)"))
+			default_port = (port == "4821" && $0 !~ /--port([[:space:]=]|$)/)
+			if (has_port || default_port) {
+				print $1
+			}
+		}
+	' || true)"
+	if [ -n "$pids" ]; then
+		for pid in $pids; do
+			kill "$pid" 2>/dev/null || true
+		done
+		i=0
+		while [ "$i" -lt 30 ]; do
+			if ! is_running; then
+				return 0
+			fi
+			sleep 0.1 2>/dev/null || sleep 1
+			i=$((i + 1))
+		done
+		for pid in $pids; do
+			kill -9 "$pid" 2>/dev/null || true
+		done
+		sleep 0.2 2>/dev/null || sleep 1
+	fi
 }
 
 open_browser() {
@@ -224,6 +288,22 @@ open_browser() {
 		nohup xdg-open "$1" >/dev/null 2>&1 </dev/null &
 	fi
 }
+
+ACTIVE_VER="$(resolve_active_version || true)"
+if is_running; then
+	CUR_VER="$(running_version || true)"
+	NEED_RESTART="$FORCE_RESTART"
+	if [ "$NEED_RESTART" = "0" ]; then
+		if ! root_ok; then
+			NEED_RESTART=1
+		elif [ -n "$ACTIVE_VER" ] && [ -n "$CUR_VER" ] && [ "$CUR_VER" != "$ACTIVE_VER" ]; then
+			NEED_RESTART=1
+		fi
+	fi
+	if [ "$NEED_RESTART" = "1" ]; then
+		stop_stale_server
+	fi
+fi
 
 if ! is_running; then
 	mkdir -p "$ALM_HOME"
@@ -398,15 +478,9 @@ main() {
 	fi
 
 	url="http://127.0.0.1:${ALM_PORT}/#enhance"
-	if curl -fsS --max-time 2 "http://127.0.0.1:${ALM_PORT}/healthz" >/dev/null 2>&1; then
-		say "ALM Studio is already running at ${url} (stop it from About to restart on v${VERSION})."
-		"$ALM_HOME/bin/alm-open"
-		return 0
-	fi
-
-	say "Starting ALM Studio in the background at ${url}..."
-	"$ALM_HOME/bin/alm-open"
-	say "ALM Studio is running in the background (log: ${ALM_HOME}/serve.log)."
+	say "Starting ALM Studio v${VERSION} in the background at ${url}..."
+	"$ALM_HOME/bin/alm-open" --restart
+	say "ALM Studio v${VERSION} is running in the background (log: ${ALM_HOME}/serve.log)."
 	say "You can safely close this terminal. Stop or update anytime from the About modal."
 }
 

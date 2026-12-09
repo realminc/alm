@@ -117,13 +117,19 @@ if "%ALM_VER%"=="" (
 
     $OpenScriptPath = Join-Path $BinDir "alm-open.ps1"
     $OpenScriptBody = @'
-param([string]$Uri = "")
+param(
+    [string]$Uri = "",
+    [switch]$Restart
+)
 $ErrorActionPreference = "SilentlyContinue"
 $RuntimeRoot = if ($env:ALM_HOME) { $env:ALM_HOME } else { "__ALM_RUNTIME_ROOT__" }
 $Port = if ($env:ALM_PORT) { $env:ALM_PORT } else { "__ALM_PORT__" }
 $NoBrowser = ($Uri -like "*no-browser=1*") -or ($Uri -eq "--no-browser")
-$HealthUrl = "http://127.0.0.1:$Port/healthz"
-$StudioUrl = "http://127.0.0.1:$Port/#enhance"
+$ForceRestart = $Restart.IsPresent -or ($Uri -like "*restart=1*") -or ($Uri -eq "--restart")
+$BaseUrl = "http://127.0.0.1:$Port"
+$HealthUrl = "$BaseUrl/healthz"
+$CapsUrl = "$BaseUrl/v1/capabilities"
+$StudioUrl = "$BaseUrl/#enhance"
 
 function Test-AlmHealth {
     try {
@@ -134,11 +140,62 @@ function Test-AlmHealth {
     }
 }
 
+function Test-AlmRoot {
+    try {
+        $resp = Invoke-WebRequest -Uri "$BaseUrl/" -TimeoutSec 1 -UseBasicParsing
+        return ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400)
+    } catch {
+        return $false
+    }
+}
+
+function Get-RunningVersion {
+    try {
+        $caps = Invoke-RestMethod -Uri $CapsUrl -TimeoutSec 1
+        if ($caps -and $caps.version) { return [string]$caps.version }
+    } catch {}
+    return $null
+}
+
+function Stop-StaleAlmServer {
+    $procs = Get-CimInstance Win32_Process -Filter "Name = 'alm.exe'"
+    foreach ($p in $procs) {
+        $cmd = [string]$p.CommandLine
+        if ($cmd -match '\bserve\b') {
+            $hasPort = ($cmd -match "--port[\s=]+$Port(\s|$)")
+            $defaultPort = ($Port -eq "4821" -and $cmd -notmatch "--port([\s=]|$)")
+            if ($hasPort -or $defaultPort) {
+                Stop-Process -Id $p.ProcessId -Force
+            }
+        }
+    }
+    for ($i = 0; $i -lt 30; $i++) {
+        if (-not (Test-AlmHealth)) { break }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+$Active = Get-Content -Raw -LiteralPath (Join-Path $RuntimeRoot "active.json") | ConvertFrom-Json
+$ActiveVer = if ($Active -and $Active.runtime -and $Active.runtime.version) { [string]$Active.runtime.version } else { $null }
+
+if (Test-AlmHealth) {
+    $CurVer = Get-RunningVersion
+    $NeedRestart = $ForceRestart
+    if (-not $NeedRestart) {
+        if (-not (Test-AlmRoot)) {
+            $NeedRestart = $true
+        } elseif ($ActiveVer -and $CurVer -and ($CurVer -ne $ActiveVer)) {
+            $NeedRestart = $true
+        }
+    }
+    if ($NeedRestart) {
+        Stop-StaleAlmServer
+    }
+}
+
 if (-not (Test-AlmHealth)) {
-    $Active = Get-Content -Raw -LiteralPath (Join-Path $RuntimeRoot "active.json") | ConvertFrom-Json
-    $Ver = if ($Active -and $Active.runtime -and $Active.runtime.version) { $Active.runtime.version } else { $null }
-    if ($Ver) {
-        $Exe = Join-Path $RuntimeRoot "runtime\$Ver\alm.exe"
+    if ($ActiveVer) {
+        $Exe = Join-Path $RuntimeRoot "runtime\$ActiveVer\alm.exe"
         if (Test-Path -LiteralPath $Exe) {
             $env:ALM_HOME = $RuntimeRoot
             Start-Process -FilePath $Exe -ArgumentList @("serve", "--port", "$Port") -WindowStyle Hidden `
@@ -190,9 +247,9 @@ if ((-not $NoBrowser) -and (Test-AlmHealth)) {
         return
     }
 
-    Say "Starting ALM Studio in the background at http://127.0.0.1:$Port/#enhance..."
-    & powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $OpenScriptPath
-    Say "ALM Studio is running in the background (log: $RuntimeRoot\serve.log)."
+    Say "Starting ALM Studio v$Version in the background at http://127.0.0.1:$Port/#enhance..."
+    & powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $OpenScriptPath -Restart
+    Say "ALM Studio v$Version is running in the background (log: $RuntimeRoot\serve.log)."
     Say "You can safely close this terminal. Stop or update anytime from the About modal."
 } finally {
     if (Test-Path -LiteralPath $TempDir) {

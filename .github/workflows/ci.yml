@@ -6,6 +6,10 @@
 #   - Windows x86_64 (`windows-2022`)
 #   - macOS Apple Silicon arm64 (`macos-15`, Vulkan over Metal via KosmicKrisp/MoltenVK)
 #
+# Triggers:
+#   realminc/alm tag (v*) on main      -> verify + build + package + GitHub Release
+#   realminc/alm pull request to main  -> verify + build + package, without publication
+#
 # Every job is repository-gated to `realminc/alm` so forks and staging mirrors
 # never consume hosted runner minutes.
 
@@ -13,7 +17,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   pull_request:
     branches: [main]
