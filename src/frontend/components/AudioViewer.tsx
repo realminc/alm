@@ -11,8 +11,8 @@ import { drawWaveform, transportClock } from "../lib/waveform";
 function TransportGlyph({ action }: { action: "play" | "pause" | "previous" | "next" }): React.JSX.Element {
 	const triangles = {
 		play: "7.7,2 29.3,17 7.7,32",
-		previous: "25,9 9,17 25,25",
-		next: "9,9 25,17 9,25",
+		previous: "25.5,7.5 8.5,17 25.5,26.5",
+		next: "8.5,7.5 25.5,17 8.5,26.5",
 	};
 	return (
 		<svg width={28} height={28} viewBox="0 0 34 34" fill="currentColor" aria-hidden="true">

@@ -7,9 +7,15 @@ export function Footer({ locality }: { locality?: string }): React.JSX.Element {
 		<footer className="app-footer">
 			<div className="app-footer-inner">
 				<div className="footer-brand">
-					<span className="footer-mark">
+					<a
+						className="footer-mark"
+						href="https://realm.ws"
+						target="_blank"
+						rel="noopener noreferrer"
+						aria-label="Realm home"
+					>
 						<img src={realmFaviconUrl} width={26} height={26} alt="" />
-					</span>
+					</a>
 					<div className="footer-copy">
 						<strong>Realm ALM Studio</strong>
 						<span>Copyright © 2026 Realm. All rights reserved.</span>
