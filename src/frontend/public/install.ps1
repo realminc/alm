@@ -7,7 +7,7 @@
 #   ALM_HOME       Override install root (default: %LOCALAPPDATA%\Realm\ALM)
 #   ALM_VERSION    Explicit version to install (default: latest GitHub release)
 #   ALM_PORT       Loopback port for `alm serve` (default: 4821)
-#   ALM_NO_LAUNCH  Set to 1 to install without starting `alm serve --open`
+#   ALM_NO_LAUNCH  Set to 1 to install without starting ALM Studio
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -115,6 +115,54 @@ if "%ALM_VER%"=="" (
     $LauncherBody = $LauncherBody.Replace("__ALM_RUNTIME_ROOT__", $RuntimeRoot)
     Set-Content -LiteralPath $LauncherPath -Value $LauncherBody -Encoding ASCII
 
+    $OpenScriptPath = Join-Path $BinDir "alm-open.ps1"
+    $OpenScriptBody = @'
+param([string]$Uri = "")
+$ErrorActionPreference = "SilentlyContinue"
+$RuntimeRoot = if ($env:ALM_HOME) { $env:ALM_HOME } else { "__ALM_RUNTIME_ROOT__" }
+$Port = if ($env:ALM_PORT) { $env:ALM_PORT } else { "__ALM_PORT__" }
+$NoBrowser = ($Uri -like "*no-browser=1*") -or ($Uri -eq "--no-browser")
+$HealthUrl = "http://127.0.0.1:$Port/healthz"
+$StudioUrl = "http://127.0.0.1:$Port/#enhance"
+
+function Test-AlmHealth {
+    try {
+        $null = Invoke-WebRequest -Uri $HealthUrl -TimeoutSec 1 -UseBasicParsing
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+if (-not (Test-AlmHealth)) {
+    $Active = Get-Content -Raw -LiteralPath (Join-Path $RuntimeRoot "active.json") | ConvertFrom-Json
+    $Ver = if ($Active -and $Active.runtime -and $Active.runtime.version) { $Active.runtime.version } else { $null }
+    if ($Ver) {
+        $Exe = Join-Path $RuntimeRoot "runtime\$Ver\alm.exe"
+        if (Test-Path -LiteralPath $Exe) {
+            $env:ALM_HOME = $RuntimeRoot
+            Start-Process -FilePath $Exe -ArgumentList @("serve", "--port", "$Port") -WindowStyle Hidden `
+                -RedirectStandardOutput (Join-Path $RuntimeRoot "serve.log") `
+                -RedirectStandardError (Join-Path $RuntimeRoot "serve.err.log") | Out-Null
+            for ($i = 0; $i -lt 60; $i++) {
+                if (Test-AlmHealth) { break }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+    }
+}
+
+if ((-not $NoBrowser) -and (Test-AlmHealth)) {
+    Start-Process $StudioUrl
+}
+'@
+    $OpenScriptBody = $OpenScriptBody.Replace("__ALM_RUNTIME_ROOT__", $RuntimeRoot).Replace("__ALM_PORT__", $Port)
+    Set-Content -LiteralPath $OpenScriptPath -Value $OpenScriptBody -Encoding UTF8
+
+    $OpenCmdPath = Join-Path $BinDir "alm-open.cmd"
+    $OpenCmdBody = "@echo off`r`npowershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$OpenScriptPath`" %*`r`n"
+    Set-Content -LiteralPath $OpenCmdPath -Value $OpenCmdBody -Encoding ASCII
+
     if (-not $env:ALM_HOME) {
         $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $Entries = if ($UserPath) { $UserPath -split ";" } else { @() }
@@ -124,33 +172,28 @@ if "%ALM_VER%"=="" (
             $env:Path = "$env:Path;$BinDir"
             Say "Added $BinDir to your user PATH."
         }
+
+        $ProtoKey = "HKCU:\Software\Classes\alm"
+        New-Item -Path "$ProtoKey\shell\open\command" -Force | Out-Null
+        Set-ItemProperty -Path $ProtoKey -Name "(default)" -Value "URL:ALM Studio Protocol"
+        Set-ItemProperty -Path $ProtoKey -Name "URL Protocol" -Value ""
+        Set-ItemProperty -Path "$ProtoKey\shell\open\command" -Name "(default)" `
+            -Value "powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$OpenScriptPath`" `"%1`""
+        Say "Registered alm:// protocol handler in HKCU."
     }
 
     Say "Installed ALM v$Version into $RuntimeRoot"
-    Say "Launcher: $LauncherPath"
+    Say "Launcher: $LauncherPath (background start: $OpenCmdPath)"
 
     if ($NoLaunch) {
-        Say "Run 'alm serve --open' whenever you are ready."
+        Say "Run 'alm-open' whenever you are ready."
         return
     }
 
-    $Url = "http://127.0.0.1:$Port"
-    $Running = $false
-    try {
-        $null = Invoke-WebRequest -Uri "$Url/healthz" -TimeoutSec 2 -UseBasicParsing
-        $Running = $true
-    } catch {
-        $Running = $false
-    }
-
-    if ($Running) {
-        Say "ALM Studio is already running at $Url (stop it from About to restart on v$Version)."
-        Start-Process $Url
-        return
-    }
-
-    Say "Starting ALM Studio at $Url (stop anytime from the About modal or Ctrl+C)..."
-    & $LauncherPath serve --port $Port --open
+    Say "Starting ALM Studio in the background at http://127.0.0.1:$Port/#enhance..."
+    & powershell -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File $OpenScriptPath
+    Say "ALM Studio is running in the background (log: $RuntimeRoot\serve.log)."
+    Say "You can safely close this terminal. Stop or update anytime from the About modal."
 } finally {
     if (Test-Path -LiteralPath $TempDir) {
         Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue

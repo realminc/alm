@@ -6,6 +6,7 @@ export type ClientPlatform = "linux" | "macos" | "windows";
 
 export const GITHUB_REPO = "realminc/alm";
 export const LOCAL_STUDIO_URL = "http://127.0.0.1:4821";
+export const LOCAL_STUDIO_ENHANCE_URL = `${LOCAL_STUDIO_URL}/#enhance`;
 export const HOSTED_ORIGIN = "https://alm.realm.ws";
 
 export interface DeviceInfo {
@@ -71,6 +72,11 @@ export interface ControlActionResult {
 	message: string;
 }
 
+export interface LocalLogsResponse {
+	logPath: string;
+	lines: string[];
+}
+
 export interface GitHubReleaseInfo {
 	version: string;
 	tag: string;
@@ -86,7 +92,8 @@ export interface PlatformBundleMeta {
 	installCommand: string;
 	startCommand: string;
 	installDir: string;
-	driverNote?: string;
+	runtimeTitle: string;
+	runtimeNote: string;
 }
 
 export function detectClientPlatform(): ClientPlatform {
@@ -102,6 +109,44 @@ export function isLoopbackOrigin(): boolean {
 	return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
 }
 
+export async function probeLocalStudio(timeoutMs = 700): Promise<boolean> {
+	const controller = new AbortController();
+	const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		await fetch(`${LOCAL_STUDIO_URL}/healthz`, {
+			mode: "no-cors",
+			cache: "no-store",
+			signal: controller.signal,
+		});
+		return true;
+	} catch {
+		return false;
+	} finally {
+		window.clearTimeout(timer);
+	}
+}
+
+export function triggerProtocolLaunch(noBrowser = true): void {
+	const href = noBrowser ? "alm://open?no-browser=1" : "alm://open";
+	const link = document.createElement("a");
+	link.href = href;
+	link.style.display = "none";
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+}
+
+export async function waitForLocalStudio(maxWaitMs = 12000, intervalMs = 350): Promise<boolean> {
+	const deadline = Date.now() + maxWaitMs;
+	while (Date.now() < deadline) {
+		if (await probeLocalStudio(500)) {
+			return true;
+		}
+		await new Promise((resolve) => window.setTimeout(resolve, intervalMs));
+	}
+	return await probeLocalStudio(500);
+}
+
 export function platformBundleMeta(platform: ClientPlatform, version: string): PlatformBundleMeta {
 	const clean = version.replace(/^v/, "");
 	const releaseBase = `https://github.com/${GITHUB_REPO}/releases/download/v${clean}`;
@@ -114,10 +159,11 @@ export function platformBundleMeta(platform: ClientPlatform, version: string): P
 			assetName,
 			downloadUrl: `${releaseBase}/${assetName}`,
 			installCommand: `curl -fsSL ${HOSTED_ORIGIN}/install.sh | sh`,
-			startCommand: "~/.alm/bin/alm serve --open",
+			startCommand: "~/.alm/bin/alm-open",
 			installDir: "~/.alm/",
-			driverNote:
-				"Apple Silicon uses KosmicKrisp (Vulkan-on-Metal, macOS 26+ / Metal 4). The installer automatically runs `brew install mesa vulkan-loader` when Homebrew is present and configures `VK_DRIVER_FILES` inside `~/.alm/bin/alm` (LunarG Vulkan SDK `com.lunarg.vulkan.kosmic` is also auto-detected).",
+			runtimeTitle: "KosmicKrisp Vulkan-on-Metal (macOS 26+)",
+			runtimeNote:
+				"Installs KosmicKrisp via Homebrew when present, configures VK_DRIVER_FILES, and registers ALM Studio.app and alm:// background launch.",
 		};
 	}
 	if (platform === "windows") {
@@ -129,8 +175,11 @@ export function platformBundleMeta(platform: ClientPlatform, version: string): P
 			assetName,
 			downloadUrl: `${releaseBase}/${assetName}`,
 			installCommand: `irm ${HOSTED_ORIGIN}/install.ps1 | iex`,
-			startCommand: "alm serve --open",
+			startCommand: "alm-open",
 			installDir: "%LOCALAPPDATA%\\Realm\\ALM\\",
+			runtimeTitle: "Vulkan 1.2+ native GPU driver",
+			runtimeNote:
+				"Verifies SHA-256, installs the runtime and 48 kHz denoise weights, adds alm-open to PATH, and registers alm:// background launch.",
 		};
 	}
 	const assetName = `alm-${clean}-linux-x86_64.tar.gz`;
@@ -141,8 +190,11 @@ export function platformBundleMeta(platform: ClientPlatform, version: string): P
 		assetName,
 		downloadUrl: `${releaseBase}/${assetName}`,
 		installCommand: `curl -fsSL ${HOSTED_ORIGIN}/install.sh | sh`,
-		startCommand: "~/.alm/bin/alm serve --open",
+		startCommand: "~/.alm/bin/alm-open",
 		installDir: "~/.alm/",
+		runtimeTitle: "Vulkan 1.2+ (Mesa ANV/RADV or NVIDIA)",
+		runtimeNote:
+			"Verifies SHA-256, installs into ~/.alm/, registers the desktop launcher and alm:// handler, and starts ALM detached in the background.",
 	};
 }
 
@@ -216,6 +268,20 @@ export async function fetchUpdates(signal?: AbortSignal): Promise<UpdateStatus> 
 		throw new Error(`Update check failed (${response.status}).`);
 	}
 	return await response.json() as UpdateStatus;
+}
+
+export async function fetchLocalLogs(signal?: AbortSignal): Promise<LocalLogsResponse | null> {
+	try {
+		const response = await fetch("/v1/control/logs", {
+			headers: authHeaders(),
+			cache: "no-store",
+			signal,
+		});
+		if (!response.ok || !isJsonResponse(response)) return null;
+		return await response.json() as LocalLogsResponse;
+	} catch {
+		return null;
+	}
 }
 
 export async function stopLocalServer(): Promise<ControlActionResult> {

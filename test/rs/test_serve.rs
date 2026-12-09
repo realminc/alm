@@ -431,6 +431,22 @@ fn serve_enforces_host_origin_auth_and_container_sniffing() {
 	));
 	assert_eq!(no_prev_rb.status, 409);
 
+	let unauth_logs = state.dispatch(&make_request("GET", "/v1/control/logs", &[], Vec::new()));
+	assert_eq!(unauth_logs.status, 401);
+	let ok_logs = state.dispatch(&make_request(
+		"GET",
+		"/v1/control/logs",
+		&[("authorization", "Bearer secret-token-123")],
+		Vec::new(),
+	));
+	assert_eq!(ok_logs.status, 200);
+	let logs_json: Value = serde_json::from_slice(&ok_logs.body).unwrap();
+	assert!(
+		logs_json["lines"]
+			.as_array()
+			.is_some_and(|arr| !arr.is_empty())
+	);
+
 	// Static index.html injects per-launch bearer meta tag; traversal blocked.
 	let index = state.dispatch(&make_request("GET", "/", &[], Vec::new()));
 	assert_eq!(index.status, 200);

@@ -66,7 +66,7 @@ export function ClipDetails({ clip }: { clip: Clip | null }): React.JSX.Element 
 		: "—";
 	return (
 		<section className="panel details">
-			<InspectorHeading title="Details" icon={<FileAudio size={17} />} />
+			<InspectorHeading title="Details" icon={<FileAudio size={16} />} />
 			<dl>
 				<div><dt>Duration</dt><dd>{buffer ? clock(buffer.duration, 2) : "—"}</dd></div>
 				<div><dt>Decoded rate</dt><dd>{buffer ? `${buffer.sampleRate.toLocaleString()} Hz` : "—"}</dd></div>
@@ -82,7 +82,8 @@ export function EnhanceInspector({
 	busy,
 	loading,
 	ready,
-	unavailableReason,
+	offlineActionLabel,
+	onOfflineAction,
 	enhancement,
 	onImport,
 	onEnhance,
@@ -93,7 +94,8 @@ export function EnhanceInspector({
 	busy: boolean;
 	loading: boolean;
 	ready: boolean;
-	unavailableReason?: string;
+	offlineActionLabel?: string;
+	onOfflineAction?: () => void;
 	enhancement: EnhancementResult | null;
 	onImport: () => void;
 	onEnhance: () => void;
@@ -101,7 +103,7 @@ export function EnhanceInspector({
 }): React.JSX.Element {
 	return (
 		<aside className="panel inspector" aria-label="Enhancement settings">
-			<InspectorHeading title="Enhancement" icon={<SlidersHorizontal size={17} />} />
+			<InspectorHeading title="Enhancement" icon={<SlidersHorizontal size={16} />} />
 			<div className="inspector-content">
 				<Parameter
 					name="Strength"
@@ -114,26 +116,28 @@ export function EnhanceInspector({
 				/>
 				<div className="inspector-actions">
 					<button className="button primary pill" onClick={onImport}>
-						<Upload size={16} /> {loading ? "Loading…" : "Import audio"}
+						<Upload size={15} /> {loading ? "Loading…" : "Import audio"}
 					</button>
 					{busy ? (
 						<button className="button pill" onClick={onCancel}>
-							<X size={16} /> Cancel enhancement
+							<X size={15} /> Cancel enhancement
 						</button>
 					) : (
 						<button className="button primary pill" disabled={!ready} onClick={onEnhance}>
-							<AudioLines size={16} /> Enhance recording
+							<AudioLines size={15} /> Enhance recording
 						</button>
 					)}
 				</div>
 				{enhancement?.elapsedMs !== undefined && (
 					<p className="field-hint enhance-stats" role="status">
 						Enhanced in {(enhancement.elapsedMs / 1000).toFixed(2)}s
-						{enhancement.rtf !== undefined ? ` (${enhancement.rtf.toFixed(2)}× RTF)` : ""}
+						{enhancement.rtf !== undefined ? ` · ${enhancement.rtf.toFixed(2)}× RTF` : ""}
 					</p>
 				)}
-				{unavailableReason && (
-					<p className="field-hint" role="status">{unavailableReason}</p>
+				{!ready && offlineActionLabel && onOfflineAction && (
+					<button type="button" className="inspector-inline-link" onClick={onOfflineAction}>
+						{offlineActionLabel}
+					</button>
 				)}
 			</div>
 		</aside>

@@ -5,11 +5,12 @@
 #   curl -fsSL https://alm.realm.ws/install.sh | sh
 #
 # Optional environment variables:
-#   ALM_HOME        Install root (default: $HOME/.alm)
-#   ALM_VERSION     Explicit version to install (default: latest GitHub release)
-#   ALM_PORT        Loopback port for `alm serve` (default: 4821)
-#   ALM_NO_LAUNCH   Set to 1 to install without starting `alm serve --open`
-#   ALM_SKIP_DRIVER Set to 1 on macOS to skip Homebrew KosmicKrisp install
+#   ALM_HOME          Install root (default: $HOME/.alm)
+#   ALM_VERSION       Explicit version to install (default: latest GitHub release)
+#   ALM_PORT          Loopback port for `alm serve` (default: 4821)
+#   ALM_NO_LAUNCH     Set to 1 to install without starting ALM Studio
+#   ALM_SKIP_DRIVER   Set to 1 on macOS to skip Homebrew KosmicKrisp install
+#   ALM_SKIP_DESKTOP  Set to 1 to skip OS desktop / alm:// protocol registration
 
 set -eu
 
@@ -18,6 +19,7 @@ ALM_HOME="${ALM_HOME:-$HOME/.alm}"
 ALM_PORT="${ALM_PORT:-4821}"
 ALM_NO_LAUNCH="${ALM_NO_LAUNCH:-0}"
 ALM_SKIP_DRIVER="${ALM_SKIP_DRIVER:-0}"
+ALM_SKIP_DESKTOP="${ALM_SKIP_DESKTOP:-0}"
 
 say() {
 	printf '[alm] %s\n' "$*"
@@ -191,20 +193,155 @@ LAUNCHER
 	} >"$launcher"
 	chmod 0755 "$launcher"
 
+	open_launcher="$ALM_HOME/bin/alm-open"
+	{
+		printf '%s\n' '#!/bin/sh' 'set -eu'
+		printf 'DEFAULT_ALM_HOME="%s"\n' "$ALM_HOME"
+		printf 'DEFAULT_ALM_PORT="%s"\n' "$ALM_PORT"
+		cat <<'OPEN_LAUNCHER'
+ALM_HOME="${ALM_HOME:-$DEFAULT_ALM_HOME}"
+ALM_PORT="${ALM_PORT:-$DEFAULT_ALM_PORT}"
+export ALM_HOME
+
+ARG="${1:-}"
+NO_BROWSER=0
+case "$ARG" in
+	--no-browser|*no-browser=1*) NO_BROWSER=1 ;;
+esac
+
+URL="http://127.0.0.1:${ALM_PORT}/#enhance"
+HEALTH="http://127.0.0.1:${ALM_PORT}/healthz"
+LOG_FILE="${ALM_HOME}/serve.log"
+
+is_running() {
+	curl -fsS --max-time 1 "$HEALTH" >/dev/null 2>&1
+}
+
+open_browser() {
+	if [ "$(uname -s)" = "Darwin" ]; then
+		open "$1" >/dev/null 2>&1 || true
+	elif command -v xdg-open >/dev/null 2>&1; then
+		nohup xdg-open "$1" >/dev/null 2>&1 </dev/null &
+	fi
+}
+
+if ! is_running; then
+	mkdir -p "$ALM_HOME"
+	if command -v setsid >/dev/null 2>&1; then
+		setsid "$ALM_HOME/bin/alm" serve --port "$ALM_PORT" >>"$LOG_FILE" 2>&1 </dev/null &
+	else
+		nohup "$ALM_HOME/bin/alm" serve --port "$ALM_PORT" >>"$LOG_FILE" 2>&1 </dev/null &
+	fi
+	i=0
+	while [ "$i" -lt 60 ]; do
+		if is_running; then
+			break
+		fi
+		sleep 0.2 2>/dev/null || sleep 1
+		i=$((i + 1))
+	done
+fi
+
+if ! is_running; then
+	printf '[alm] error: local ALM server did not respond on %s (see %s)\n' "$HEALTH" "$LOG_FILE" >&2
+	exit 1
+fi
+
+if [ "$NO_BROWSER" = "0" ]; then
+	open_browser "$URL"
+fi
+OPEN_LAUNCHER
+	} >"$open_launcher"
+	chmod 0755 "$open_launcher"
+
 	# Link into ~/.local/bin when installing into the default ~/.alm root.
 	if [ "$ALM_HOME" = "$HOME/.alm" ]; then
 		if mkdir -p "$HOME/.local/bin" 2>/dev/null; then
 			ln -sf "$launcher" "$HOME/.local/bin/alm"
+			ln -sf "$open_launcher" "$HOME/.local/bin/alm-open"
 		fi
 	fi
 }
 
-open_browser() {
-	url="$1"
-	if [ "$TARGET_OS" = "macos" ]; then
-		open "$url" >/dev/null 2>&1 || true
-	elif command -v xdg-open >/dev/null 2>&1; then
-		xdg-open "$url" >/dev/null 2>&1 || true
+register_desktop_handler() {
+	[ "$ALM_SKIP_DESKTOP" = "0" ] || return 0
+	[ "$ALM_HOME" = "$HOME/.alm" ] || return 0
+
+	if [ "$TARGET_OS" = "linux" ]; then
+		apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+		if mkdir -p "$apps_dir" 2>/dev/null; then
+			desktop_file="$apps_dir/alm-studio.desktop"
+			cat >"$desktop_file" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=ALM Studio
+Comment=Local on-device Vulkan audio studio
+Exec=${ALM_HOME}/bin/alm-open %u
+Terminal=false
+Categories=AudioVideo;Audio;
+MimeType=x-scheme-handler/alm;
+StartupNotify=false
+DESKTOP
+			chmod 0644 "$desktop_file"
+			if command -v xdg-mime >/dev/null 2>&1; then
+				xdg-mime default alm-studio.desktop x-scheme-handler/alm >/dev/null 2>&1 || true
+			fi
+			if command -v update-desktop-database >/dev/null 2>&1; then
+				update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
+			fi
+			say "Registered desktop launcher and alm:// handler: $desktop_file"
+		fi
+	elif [ "$TARGET_OS" = "macos" ]; then
+		app_dir="$ALM_HOME/ALM Studio.app"
+		mkdir -p "$app_dir/Contents/MacOS"
+		cat >"$app_dir/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>alm-open</string>
+	<key>CFBundleIdentifier</key>
+	<string>ws.realm.alm.studio</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>ALM Studio</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>ALM Studio Protocol</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>alm</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
+PLIST
+		{
+			printf '%s\n' '#!/bin/sh'
+			printf 'exec "%s/bin/alm-open" "$@"\n' "$ALM_HOME"
+		} >"$app_dir/Contents/MacOS/alm-open"
+		chmod 0755 "$app_dir/Contents/MacOS/alm-open"
+		if mkdir -p "$HOME/Applications" 2>/dev/null; then
+			ln -sfn "$app_dir" "$HOME/Applications/ALM Studio.app"
+		fi
+		lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+		if [ -x "$lsreg" ]; then
+			"$lsreg" -f "$app_dir" >/dev/null 2>&1 || true
+		fi
+		say "Registered macOS app bundle and alm:// handler: $app_dir"
 	fi
 }
 
@@ -243,9 +380,10 @@ main() {
 
 	ensure_macos_vulkan_driver
 	write_launcher
+	register_desktop_handler
 
 	say "Installed ALM v${VERSION} into ${ALM_HOME}"
-	say "Launcher: ${ALM_HOME}/bin/alm"
+	say "Launcher: ${ALM_HOME}/bin/alm (background start: ${ALM_HOME}/bin/alm-open)"
 	case ":${PATH:-}:" in
 		*":${ALM_HOME}/bin:"*|*":${HOME}/.local/bin:"*) ;;
 		*)
@@ -255,19 +393,21 @@ main() {
 	esac
 
 	if [ "$ALM_NO_LAUNCH" = "1" ]; then
-		say "Run '${ALM_HOME}/bin/alm serve --open' whenever you are ready."
+		say "Run '${ALM_HOME}/bin/alm-open' whenever you are ready."
 		return 0
 	fi
 
-	url="http://127.0.0.1:${ALM_PORT}"
-	if curl -fsS --max-time 2 "${url}/healthz" >/dev/null 2>&1; then
+	url="http://127.0.0.1:${ALM_PORT}/#enhance"
+	if curl -fsS --max-time 2 "http://127.0.0.1:${ALM_PORT}/healthz" >/dev/null 2>&1; then
 		say "ALM Studio is already running at ${url} (stop it from About to restart on v${VERSION})."
-		open_browser "$url"
+		"$ALM_HOME/bin/alm-open"
 		return 0
 	fi
 
-	say "Starting ALM Studio at ${url} (stop anytime from the About modal or Ctrl+C)..."
-	exec "$ALM_HOME/bin/alm" serve --port "$ALM_PORT" --open </dev/null
+	say "Starting ALM Studio in the background at ${url}..."
+	"$ALM_HOME/bin/alm-open"
+	say "ALM Studio is running in the background (log: ${ALM_HOME}/serve.log)."
+	say "You can safely close this terminal. Stop or update anytime from the About modal."
 }
 
 main "$@"

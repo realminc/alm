@@ -59,7 +59,7 @@ export function AudioViewer({
 	const [playing, setPlaying] = useState(false);
 	const [muted, setMuted] = useState(false);
 	const [volume, setVolume] = useState(1);
-	const [loop, setLoop] = useState(false);
+	const [loop, setLoop] = useState(true);
 	const [remaining, setRemaining] = useState(false);
 	const [time, setTime] = useState(0);
 	const canvas = useRef<HTMLCanvasElement>(null);

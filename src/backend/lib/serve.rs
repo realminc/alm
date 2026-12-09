@@ -639,6 +639,7 @@ impl ServerState {
 			("POST", "/v1/control/stop") => self.handle_control_stop(req),
 			("POST", "/v1/control/update") => self.handle_control_update(req),
 			("POST", "/v1/control/rollback") => self.handle_control_rollback(req),
+			("GET", "/v1/control/logs") => self.handle_control_logs(req),
 			("GET" | "HEAD", _) if self.static_dir.is_some() => {
 				self.handle_static(path, req.method == "HEAD")
 			}
@@ -933,6 +934,54 @@ impl ServerState {
 			}
 			Err(err) => HttpResponse::error(409, "rollback_failed", err.to_string()),
 		}
+	}
+
+	fn handle_control_logs(&self, req: &HttpRequest) -> HttpResponse {
+		if let Err(resp) = self.check_auth(req) {
+			return resp;
+		}
+		let log_path = self.runtime_root.join("serve.log");
+		let mut lines: Vec<String> = Vec::new();
+		if let Ok(raw) = std::fs::read(&log_path) {
+			let slice = if raw.len() > 24 * 1024 {
+				&raw[raw.len() - 24 * 1024..]
+			} else {
+				&raw[..]
+			};
+			let text = String::from_utf8_lossy(slice);
+			let collected: Vec<String> = text
+				.lines()
+				.filter(|line| !line.trim().is_empty())
+				.map(ToOwned::to_owned)
+				.collect();
+			let start = collected.len().saturating_sub(150);
+			lines.extend(collected.into_iter().skip(start));
+		}
+		if lines.is_empty() {
+			let caps = self.backend.capabilities();
+			lines.push(format!(
+				"alm serve: listening on http://127.0.0.1:{} (protocol {PROTOCOL_VERSION})",
+				self.bound_port
+			));
+			lines.push(format!(
+				"alm serve: runtime root {}",
+				self.runtime_root.display()
+			));
+			lines.push(format!(
+				"alm serve: device [{}] {} | denoise {} ({} Hz)",
+				caps.device_index,
+				caps.device_name.as_deref().unwrap_or("unavailable"),
+				caps.denoise_model.as_deref().unwrap_or("unavailable"),
+				caps.denoise_rate
+			));
+		}
+		HttpResponse::json(
+			200,
+			&json!({
+				"logPath": log_path.display().to_string(),
+				"lines": lines,
+			}),
+		)
 	}
 
 	fn handle_static(&self, raw_path: &str, head_only: bool) -> HttpResponse {
